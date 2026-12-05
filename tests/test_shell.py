@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -41,9 +42,18 @@ def test_runs_in_the_workspace_and_reports_failure(ctx: Context, ws: Path) -> No
 
 @sandboxed
 def test_cannot_write_outside_the_workspace(ctx: Context, ws: Path) -> None:
+    # Next to the workspace. On Linux this is under /tmp, which the command sees as an empty folder of its
+    # own: the write may "work" there, but it must never reach the real disk.
     target = ws.parent / "evil.txt"
-    code, _ = run_command(ctx, f"echo x > '{target}'")
-    assert code != 0 and not target.exists()
+    run_command(ctx, f"echo x > '{target}'")
+    assert not target.exists()
+    # In the home folder, which is the real one on both systems: the write must fail.
+    home_target = Path.home() / f".agent-harness-test-{os.getpid()}"
+    try:
+        code, _ = run_command(ctx, f"echo x > '{home_target}'")
+        assert code != 0 and not home_target.exists()
+    finally:
+        home_target.unlink(missing_ok=True)
 
 
 @sandboxed

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -116,13 +117,16 @@ def test_code_check_that_never_passes(ws: Path) -> None:
 
 @sandboxed
 def test_code_mode_shell_cannot_leave_the_workspace(ws: Path) -> None:
-    target = ws.parent / "evil.txt"
+    target = Path.home() / f".agent-harness-test-{os.getpid()}"   # the home folder is the real one inside both sandboxes
     a, model = code(ws, [calls(call("shell", command=f"echo x > '{target}'"), call("write", path=str(target), content="x"),
                                call("shell", command="echo ok > inside.txt && cat inside.txt")), "Wrote inside.txt, see src/app.py:1"])
     assert a.run("q").status == DONE
     results = [m for m in model.calls[1][1] if m.role == "tool"]
     assert results[0].is_error and results[1].text.startswith("ERROR: not writable in this mode") and results[2].text == "ok\n"
-    assert not target.exists() and (ws / "inside.txt").exists()
+    try:
+        assert not target.exists() and (ws / "inside.txt").exists()
+    finally:
+        target.unlink(missing_ok=True)
 
 
 def test_code_without_a_check_command_has_no_end_check(ws: Path) -> None:
