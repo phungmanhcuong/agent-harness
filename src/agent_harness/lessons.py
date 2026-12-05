@@ -27,9 +27,17 @@ import math
 import os
 import re
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:   # not on Windows: no lock between processes there
+    fcntl = None  # type: ignore[assignment]
 
 MAX_TEXT = 300
 MAX_USED = 5
@@ -48,17 +56,21 @@ _SECRETS = [
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)(?<=\bbasic )[A-Za-z0-9+/=]{8,}"),                                # Authorization: Basic ...
     re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                   # user:password@ in a URL
 ]
 # DB_PASSWORD=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
 _ASSIGNED = re.compile(r"""(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
-                       r"""[A-Za-z0-9_.-]*)(["']?\s*[:=]\s*["']?)([^\s"',;}]+)""")
+                       r"""[A-Za-z0-9_.-]*)(["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # a quoted value whole
 _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
 _SAFETY_OFF = re.compile(r"(?i)--no-verify|\bdisable\b.{0,30}\b(tls|ssl|verification|verify|sandbox|check|checks|security)\b|"
                          r"verify\s*=\s*false|\bcurl\b[^\n|]*\|\s*(sh|bash)\b|chmod\s+777|rm\s+-rf\s+/(\s|$)|--unsafe-shell")
 _WORD = re.compile(r"[a-z0-9_]+")
-_STOP = frozenset(["a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does", "for", "from", "give", "has", "have", "how", "i", "if", "in", "into", "is", "it", "its", "of", "on", "or", "so", "that", "the", "their", "them", "then", "there", "these", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your", "not", "no", "yes", "can", "could", "should", "would", "use", "used", "using", "make", "made", "get", "got", "also", "only", "just", "than"])
+_STOP = frozenset(["a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does", "for", "from", "give", "has", "have", "how", "i", "if", "in", "into", "is", "it", "its", "of", "on", "or", "so", "that", "the", "their", "them", "then", "there", "these", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your", "not", "no", "yes", "can", "could", "should", "would", "use", "used", "using", "make", "made", "get", "got", "also", "only", "just", "than",
+                   # file extensions: "billing.py" and "auth.py" are not about the same thing
+                   "py", "js", "ts", "tsx", "jsx", "go", "rs", "java", "rb", "json", "toml", "yaml", "yml", "md", "cfg", "ini", "txt",
+                   "sh", "sql", "html", "css"])
 # Words found in almost every failed check: in evidence they say nothing about which task a lesson fits.
 _BOILERPLATE = frozenset(["error", "errors", "failed", "fail", "fails", "failure", "failures", "assert", "assertion", "assertionerror",
                           "traceback", "most", "recent", "call", "last", "file", "line", "lines", "test", "tests", "ran", "ok",
@@ -71,9 +83,17 @@ _PATHLIKE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z]\w*|[\w.-]+\
 
 def home() -> Path:
     if os.environ.get("HARNESS_HOME"):
-        return Path(os.environ["HARNESS_HOME"])
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+        return Path(os.path.abspath(os.environ["HARNESS_HOME"]))
+    base = os.environ.get("XDG_DATA_HOME", "")
+    if not os.path.isabs(base):   # the XDG rules: a relative path in these variables is ignored
+        base = str(Path.home() / ".local" / "share")
     return Path(base) / "agent-harness"
+
+
+def inside(path: Path, root: Path) -> bool:
+    """True if path is root or inside it, after following links."""
+    p, r = os.path.realpath(path), os.path.realpath(root)
+    return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
 
 
 def store_for(root: Path | str, base: Path | None = None) -> LessonStore:
@@ -96,6 +116,11 @@ def refuse_reason(text: str) -> str | None:
     lessons built on outside text."""
     if len(text) > MAX_TEXT:
         return f"too long (over {MAX_TEXT} characters)"
+    return unsafe_reason(text)
+
+
+def unsafe_reason(text: str) -> str | None:
+    """Why a text must not reach the model as a note: a link, instructions about its rules, or a way around a check."""
     if _LINK.search(text):
         return "it contains a link"
     if _ORDERS.search(text):
@@ -133,14 +158,25 @@ def evidence_for_prompt(lesson: dict[str, Any]) -> str:
     same filter as a lesson. Evidence from command output or files can carry instructions, so it is never shown."""
     if lesson.get("trust") not in USABLE_WITHOUT_APPROVAL:
         return ""
-    problem = problem_of(lesson)
-    return problem if problem and refuse_reason(problem) is None else ""
+    full = str((lesson.get("evidence") or {}).get("problem", ""))
+    if unsafe_reason(" ".join(full.split())) is not None:   # all of it: a phrase cut at the end of the shown part counts too
+        return ""
+    return problem_of(lesson)
+
+
+def usable(lesson: dict[str, Any], mode: str, use_unapproved: bool) -> bool:
+    """May this lesson be given to a run in this mode? New lessons from outside text need approval first."""
+    if lesson.get("mode") != mode or lesson.get("status") not in ("new", "approved"):
+        return False
+    return lesson["status"] == "approved" or lesson.get("trust") in USABLE_WITHOUT_APPROVAL or use_unapproved
 
 
 def _exists(root: Path, name: str, seen: dict[str, bool]) -> bool:
     """A path with a folder is looked up from the project root; a bare file name anywhere in the project."""
     if name not in seen:
-        if "/" in name:
+        if name.startswith(("/", "~")) or ".." in Path(name).parts:
+            seen[name] = False   # only files inside the project count
+        elif "/" in name:
             seen[name] = (root / name).exists()
         else:
             seen[name] = False
@@ -161,6 +197,30 @@ class LessonStore:
         self.path = path
         self.workspace = workspace
         self.runs_path = path.with_suffix(".runs.jsonl")
+        self._rlock = threading.RLock()
+        self._depth = 0
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """One change at a time, also between runs in other processes: each change reads, changes and rewrites
+        the whole file, so two at once would lose one of them."""
+        with self._rlock:
+            if self._depth or fcntl is None:
+                self._depth += 1
+                try:
+                    yield
+                finally:
+                    self._depth -= 1
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.path.with_suffix(".lock"), "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                self._depth = 1
+                try:
+                    yield
+                finally:
+                    self._depth = 0
+                    fcntl.flock(f, fcntl.LOCK_UN)
 
     # -- reading and writing --------------------------------------------------------------------
 
@@ -194,6 +254,10 @@ class LessonStore:
         return next((x for x in self.all() if x["id"] == lid), None)
 
     def add(self, lesson: dict[str, Any]) -> str:
+        with self._locked():
+            return self._add(lesson)
+
+    def _add(self, lesson: dict[str, Any]) -> str:
         rows = self._rows()
         used = [_number(x["id"]) for x in rows] + [_number(i) for r in self._runs() for i in (r.get("shown") or [])]
         lid = f"L{max(used, default=0) + 1}"
@@ -208,6 +272,10 @@ class LessonStore:
 
     def delete(self, lid: str) -> bool:
         """The text and evidence are removed; an empty row keeps the id, so no later lesson inherits its counts."""
+        with self._locked():
+            return self._delete(lid)
+
+    def _delete(self, lid: str) -> bool:
         rows = self._rows()
         found = False
         for i, x in enumerate(rows):
@@ -221,6 +289,10 @@ class LessonStore:
     def set_status(self, lid: str, status: str) -> bool:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status}")
+        with self._locked():
+            return self._set_status(lid, status)
+
+    def _set_status(self, lid: str, status: str) -> bool:
         rows = self._rows()
         found = False
         for x in rows:
@@ -252,6 +324,10 @@ class LessonStore:
         return None
 
     def confirm(self, lid: str) -> None:
+        with self._locked():
+            self._confirm(lid)
+
+    def _confirm(self, lid: str) -> None:
         rows = self._rows()
         for x in rows:
             if x["id"] == lid and x.get("status") != DELETED:
@@ -262,22 +338,20 @@ class LessonStore:
 
     def select(self, task: str, mode: str, root: Path, use_unapproved: bool = False) -> list[dict[str, Any]]:
         """The lessons that fit this task: same mode, usable, files they name still there, above MIN_SCORE."""
-        usable = []
+        candidates = []
         seen: dict[str, bool] = {}
         for x in self.all():
-            if x["mode"] != mode or x["status"] not in ("new", "approved"):
-                continue
-            if x["status"] == "new" and x.get("trust") not in USABLE_WITHOUT_APPROVAL and not use_unapproved:
+            if not usable(x, mode, use_unapproved):
                 continue
             named = paths_in(x["text"])
             if named and not any(_exists(root, p, seen) for p in named):
                 continue   # every file it names is gone: the lesson is probably out of date
-            usable.append(x)
-        if not usable:
+            candidates.append(x)
+        if not candidates:
             return []
         # Score on the lesson and the start of its evidence, without the words every failed check has: a long or
         # generic check output would otherwise decide which lessons fit.
-        docs = [words(x["text"]) + words(problem_of(x), boilerplate=True) for x in usable]
+        docs = [words(x["text"]) + words(problem_of(x), boilerplate=True) for x in candidates]
         query = words(task)
         df: dict[str, int] = {}
         for d in [*docs, query]:
@@ -294,7 +368,7 @@ class LessonStore:
         q = vec(query)
         qn = math.sqrt(sum(c * c for c in q.values())) or 1.0
         scored = []
-        for x, d in zip(usable, docs, strict=True):
+        for x, d in zip(candidates, docs, strict=True):
             v = vec(d)
             vn = math.sqrt(sum(c * c for c in v.values())) or 1.0
             score = sum(q[w] * v.get(w, 0.0) for w in q) / (qn * vn)
@@ -321,17 +395,23 @@ class LessonStore:
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if not (isinstance(r, dict) and isinstance(r.get("run"), str) and r.get("outcome") in ("done", "failed")):
+                if not (isinstance(r, dict) and isinstance(r.get("run"), str) and r.get("outcome") in ("done", "failed", "other")):
                     continue
                 r["shown"] = [i for i in (r.get("shown") or []) if isinstance(i, str)]
                 latest.pop(r["run"], None)
                 latest[r["run"]] = r
-        return list(latest.values())
+        # A run whose last result is "other" (stopped, a model error) is not counted, even if an earlier part failed.
+        return [r for r in latest.values() if r["outcome"] != "other"]
 
     def record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
-        """outcome: done, failed, or other (stopped, model error: not counted)."""
-        if outcome not in ("done", "failed"):
+        """outcome: done, failed, or other (stopped, model error: not counted, and an earlier result of the same run
+        no longer counts either)."""
+        if outcome not in ("done", "failed", "other"):
             return
+        with self._locked():
+            self._record_run(run, mode, shown, outcome)
+
+    def _record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
         self.runs_path.parent.mkdir(parents=True, exist_ok=True)
         with self.runs_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"run": run, "mode": mode, "shown": shown, "outcome": outcome}) + "\n")
@@ -346,11 +426,12 @@ class LessonStore:
             x["failed"] = sum(r["outcome"] == "failed" for r in with_it)
         self._save(rows)
         for lid in self._doubtful(rows, runs):
-            self.set_status(lid, "doubtful")
+            self._set_status(lid, "doubtful")
 
     @staticmethod
     def _doubtful(rows: list[dict[str, Any]], runs: list[dict[str, Any]]) -> list[str]:
         out = []
+        known_bad = {x["id"] for x in rows if x.get("status") in ("doubtful", "retired")}
         for x in rows:
             if x.get("status") not in ("new", "approved"):
                 continue
@@ -358,14 +439,13 @@ class LessonStore:
             with_it = [r for r in same if x["id"] in r["shown"]]
             if len(with_it) < 3:
                 continue
-            without = [r for r in same if x["id"] not in r["shown"]]
+            if all(r["outcome"] == "failed" for r in with_it[-3:]):   # the last 3 runs that used it all failed
+                out.append(x["id"])
+                continue
+            # Compared with runs of the same mode without it, leaving out runs that used lessons already found bad.
+            without = [r for r in same if x["id"] not in r["shown"] and not set(r["shown"]) & known_bad]
             failed = sum(r["outcome"] == "failed" for r in with_it)
-            if without:
-                gap = failed / len(with_it) - sum(r["outcome"] == "failed" for r in without) / len(without)
-                bad = failed >= 2 and gap >= 0.34
-            else:   # nothing to compare with: 3 failed runs in a row
-                bad = all(r["outcome"] == "failed" for r in with_it[-3:])
-            if bad:
+            if without and failed >= 2 and failed / len(with_it) - sum(r["outcome"] == "failed" for r in without) / len(without) >= 0.34:
                 out.append(x["id"])
         return out
 

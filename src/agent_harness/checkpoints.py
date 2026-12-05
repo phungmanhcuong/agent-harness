@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .lessons import home
+from .lessons import home, inside
 
 TIMEOUT = 60
 EXCLUDE = (".harness/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/")
@@ -52,6 +52,8 @@ class Checkpoints:
         self.index = Path(run_dir) / index_name
         self.ok = shutil.which("git") is not None
         self.reason = "" if self.ok else "git is not installed"
+        if self.ok and inside(store, self.root):   # the agent can change files in the project: it could change its snapshots
+            self.ok, self.reason = False, f"the snapshot store would be inside the project ({store})"
         self.start: str | None = None
         self.last: str | None = None
         self.seeded = False
