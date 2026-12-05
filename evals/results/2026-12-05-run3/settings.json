@@ -7,16 +7,8 @@
   "claude_agent_sdk": "0.2.190",
   "claude_cli": "2.1.335 (Claude Code)",
   "projects": [
-    "shop_cents",
-    "models_gen",
     "changelog",
-    "utc_times",
-    "sorted_ids",
-    "i18n_keys",
-    "registry",
-    "no_mutation",
-    "lowercase_emails",
-    "audit_log"
+    "sorted_ids"
   ],
-  "started": "2026-12-05 21:37"
+  "started": "2026-12-05 21:40"
 }

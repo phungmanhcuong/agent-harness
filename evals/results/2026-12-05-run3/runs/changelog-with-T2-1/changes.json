@@ -1,0 +1,4 @@
+{
+  "CHANGES.md": "# Changes\n\n## Unreleased\n\n- Added `slugify`.\n- Added `is_palindrome`.\n\n## 1.2.0\n\n- Added `truncate`.\n",
+  "app/text.py": "import re\n\n\ndef slugify(text):\n    \"\"\"'Hello, World!' -> 'hello-world'.\"\"\"\n    return \"-\".join(re.findall(r\"[a-z0-9]+\", text.lower()))\n\n\ndef truncate(text, n):\n    \"\"\"At most n characters; a text that was cut ends with '…'.\"\"\"\n    if len(text) <= n:\n        return text\n    return text[:n] + \"…\"\n\n\ndef is_palindrome(text):\n    \"\"\"True if text reads the same backwards, ignoring case, spaces and punctuation.\"\"\"\n    chars = [c for c in text.lower() if c.isalnum()]\n    return chars == chars[::-1]\n"
+}

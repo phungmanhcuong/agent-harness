@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,7 +50,9 @@ class Runner:
     def scrub(self, text: str) -> str:
         for real, shown in ((self.work.resolve(), "$WORK"), (self.work, "$WORK"), (Path.home().resolve(), "~"), (Path.home(), "~")):
             text = text.replace(str(real), shown)
-        return text
+        # A text cut short can hold only the end of the work folder's path: that part goes too.
+        tail = re.escape("/".join(self.work.resolve().parts[-3:]))
+        return re.sub(rf"[A-Za-z0-9/._-]*{tail}", "$WORK", text)
 
     def workspace(self, name: str) -> Path:
         return self.work / "projects" / name   # the same path for every run of a project: lessons are kept per path

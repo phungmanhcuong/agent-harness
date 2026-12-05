@@ -1,0 +1,3 @@
+{
+  "app/text.py": "import re\n\n\ndef slugify(text):\n    \"\"\"'Hello, World!' -> 'hello-world'.\"\"\"\n    return \"-\".join(re.findall(r\"[a-z0-9]+\", text.lower()))\n\n\ndef truncate(text, n):\n    \"\"\"At most n characters; a text that was cut ends with '…'.\"\"\"\n    if len(text) <= n:\n        return text\n    return text[:n] + \"…\"\n\n\ndef reverse_words(text):\n    \"\"\"'one two three' -> 'three two one'.\"\"\"\n    return \" \".join(reversed(text.split()))\n"
+}

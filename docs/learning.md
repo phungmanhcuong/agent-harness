@@ -120,4 +120,21 @@ projects, each with one unwritten rule that its tests enforce; 2 tasks to learn 
 task where a wrongly applied lesson would do harm; a placebo arm with another project's lessons; an exact sign-flip
 test on the 10 project differences.
 
-**Results: the test is running.** This section will give the numbers as they come out, whatever they are.
+**What came out (5 to 6 Dec 2026), in three runs.** Every run's record is in [../evals/results/](../evals/results/).
+
+1. **Run 1 (100 runs): no lesson was written, so it says nothing about lessons.** The trap tests were inside the
+   project; the agent read them first and never failed. It did show that the model follows 8 of the 10 unwritten
+   rules from the code alone.
+2. **Run 2 (stopped after 46 runs): again no lesson.** The agent runs the check itself before it answers, so the
+   harness's end check never failed, and the harness learned only from that. This was a flaw in the harness. Fixed:
+   a `check` tool, and a failed check the agent runs itself now counts as evidence.
+3. **Run 3 (32 runs): lessons were written where there was something to learn**, in the 2 projects whose rule the
+   model breaks on its own, and nowhere else. With lessons, the changelog project's test tasks went from 0 of 2 to
+   2 of 2. In the sort-order project they stayed at 0 of 2: the lessons were shown, but the model did not follow
+   them. No control task was harmed.
+
+**Verdict by the rule set in advance: no clear effect** (p = 1.0). With only one project able to move, the test
+cannot show more; that limit was written down before the run. What it does show: the whole path works with a real
+model, from a mistake the agent caught itself, to a lesson, to a later task done right, in one of two projects.
+
+Limits: one model, small tasks written by the same person as the harness, one run per task.
