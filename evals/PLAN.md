@@ -77,6 +77,41 @@ Before any model run, the grader itself is tested, for every task:
 - One model, small projects, 8 projects: even a clear result says little about large real projects.
 - With 8 projects the smallest possible p is 2/256 ≈ 0.008, and only a large effect can reach p < 0.05.
 
+## Changes after review, before any model run (5 Dec 2026)
+
+Gemini reviewed this plan (round 2). These changes were made before the first model run:
+
+1. **10 projects, each run once**, instead of 8 projects run twice. More projects give the test more power than
+   repeats do: with 10 projects the smallest possible p is 2/1,024.
+2. **Every run starts from a fresh copy** of the task's starting files. Nothing is shared between runs except the
+   frozen lessons file.
+3. **Lessons are frozen after the learning tasks.** Test and control runs read them but cannot add any
+   (`--lessons-read-only`). The learning tasks run one after the other, so the second sees what the first learned.
+   Every lessons file is published as it was.
+4. **The check does not reveal the trap in the test tasks.** In learning tasks the harness's check runs the task's
+   own tests *and* the trap tests, so the agent fails, fixes it, and a lesson is written. In test and control tasks
+   the check runs only the task's own tests; the trap tests are run only by my grader afterwards. This is the case
+   lessons are for: a rule that the agent cannot discover in the moment, like a convention that only code review
+   catches. Without it, both arms would simply pass by reading the test failure, and nothing could be learned.
+5. **The grader takes only source changes.** It takes the agent's changes as a diff, keeps only files on the task's
+   list of source files (never tests, test settings or fixtures), applies them to a fresh copy, runs any build step,
+   then runs all tests. Deleted files are handled.
+6. **Placebo in full:** the 2 test tasks of every project, with the frozen lessons of another project whose rule does
+   not contradict this one (pairs fixed in advance in `evals/placebo.json`).
+7. **Each task has its own test command**, so the failing tests of one task do not confuse another.
+8. **Fixed settings, recorded:** model `claude-sonnet-5-5`, the SDK's default effort, 30 turns, 3 check rounds,
+   600-second command limit. The SDK and CLI versions and the model id that answered are recorded with every run.
+   The arms of a project run one right after the other, in a fixed order, on the same day.
+9. **Harm is judged pair by pair:** for the control tasks, count the projects where lessons turned a pass into a
+   fail, and the reverse. Harm is flagged if lessons cost 2 or more control tasks net.
+10. **Judging, restated:** "lessons help" only if (1) the exact sign-flip test on the 10 project differences gives
+    p < 0.05 with the average above zero, (2) no harm is flagged, and (3) same-project lessons beat placebo lessons
+    in the same exact test.
+
+New run count: learning 10 × 2 = 20; without lessons 10 × 3 = 30; with lessons 30; placebo 10 × 2 = 20. **Total
+100.** About 25 more go to the live checks of the other features; the rest of the 200 is kept for reruns after
+failures outside the model.
+
 ## Changes after the first model run
 
 None yet.
