@@ -114,6 +114,8 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         rules.append('(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))')
         for w in write_roots:
             rules.append(f"(deny file-write* (subpath {_q(w / '.harness')}))")
+        # In any letter case, also before the folder exists (.HARNESS is .harness on a disk that ignores case).
+        rules.append('(deny file-write* (regex #"/\\.[hH][aA][rR][nN][eE][sS][sS](/|$)"))')
         # .git at any depth and in any letter case: a vendored repository or a submodule has hooks too.
         rules.append('(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)"))')
         for s in SECRET_PATHS:

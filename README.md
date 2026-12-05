@@ -18,7 +18,9 @@ are in [docs/design.md](docs/design.md).
 
 You need Python 3.10 or newer, [uv](https://docs.astral.sh/uv/), and Claude Code installed and logged in (the
 harness calls Claude through the Claude Agent SDK, which uses that login). `code` mode also needs a sandbox for
-its shell: macOS has one built in (`sandbox-exec`); on Linux install `bwrap` (package `bubblewrap`). Windows is
+its shell: macOS has one built in (`sandbox-exec`); on Linux install `bwrap` (package `bubblewrap`). Some Linux
+systems block `bwrap` for normal users by default (Ubuntu 24.04 is reported to); the harness tries it once and
+says "no sandbox on this system" if it does not work. Windows is
 not supported: there is no sandbox and the shell tool does not run there.
 
 The harness keeps a record of each run in `<dir>/.harness/runs/`, so `--dir` must be writable, also for
@@ -61,7 +63,7 @@ not exist, no model login, a disk error).
 | `--check CMD` | code | a command that must exit with 0. Optional: without it nothing verifies the run, and the status line says so |
 | `--net` | code | let shell commands use the network. Without it, on macOS even `127.0.0.1` is closed, so tests that open a local port fail; on Linux commands get a private loopback |
 | `--unsafe-shell` | code | run shell commands without a sandbox |
-| `--allow-api-key` | all | run although `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set (calls are then billed to that key, not to the Claude Code login) |
+| `--allow-api-key` | all | run although `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a cloud switch such as `CLAUDE_CODE_USE_BEDROCK` is set (calls then do not go through the Claude Code login) |
 
 An offline script for `--model fake:script.json` is a JSON list of the model's turns, used in order. A turn is a
 text (a final answer) or an object with tool calls:
@@ -70,8 +72,10 @@ text (a final answer) or an object with tool calls:
 [{"tool_calls": [{"name": "search", "args": {"pattern": "def main"}}]}, "main is defined in src/app.py:10"]
 ```
 
-`uv run harness resume RUN_DIR` continues a run that was interrupted or hit a limit. It takes `--model`,
-`--allow-api-key`, `--max-turns` and `--max-tokens`; everything else comes from the run's record.
+`uv run harness resume RUN_DIR` continues a run that was interrupted or hit a limit. It takes `--model`
+(not remembered: give it again if it was not the default), `--allow-api-key`, `--max-turns` and `--max-tokens`;
+everything else, the check command included, comes from the run's record and is printed first. Resume only a
+run folder you trust.
 
 ## What the agent can and cannot do
 
@@ -84,7 +88,8 @@ text (a final answer) or an object with tool calls:
   private temp folder, has no
   network unless you pass `--net`, and does not get environment variables that look like secrets.
 - In every mode the file tools (`edit`, `write`) never write into `.git/` or `.harness/`, and sub-agents can only
-  read. Shell commands cannot write into either (they can read them), which the sandbox enforces, `.git` folders of sub-projects included, with one
+  read. Shell commands cannot write into either, and cannot read the records of other runs, which the sandbox
+  enforces, `.git` folders of sub-projects included, with one
   gap on Linux: a `.git/` folder that does not exist yet can be created. With `--unsafe-shell` there is no sandbox and none of this holds for commands.
 
 Limits you should know: the shell can still *read* most of your home folder (well-known secret locations are

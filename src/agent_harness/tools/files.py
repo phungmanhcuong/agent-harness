@@ -62,11 +62,11 @@ def _read(ctx: Context, a: dict[str, Any]) -> str:
     offset = max(1, int(a.get("offset", 1)))
     limit = min(MAX_LINES, max(1, int(a.get("limit", MAX_LINES))))
     part = lines[offset - 1 : offset - 1 + limit]
-    ctx.seen[str(full)] = _stamp(full)
+    if lines and not part:
+        raise ToolError(f"{shown} has {len(lines)} lines; offset {offset} is past the end")
+    ctx.seen[str(full)] = _stamp(full)   # only a read that showed something counts as having read the file
     if not lines:
         return f"{shown}: empty file"
-    if not part:
-        raise ToolError(f"{shown} has {len(lines)} lines; offset {offset} is past the end")
     out = [f"{offset + i}\t{line[:MAX_LINE_CHARS]}" for i, line in enumerate(part)]
     last = offset + len(part) - 1
     if last < len(lines):
@@ -120,6 +120,8 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
     except re.error as e:
         raise ToolError(f"bad regular expression: {e}") from e
     start = ctx.workspace.readable(a.get("path", "."))
+    if not os.path.lexists(start):
+        raise ToolError(f"no such file or folder: {ctx.workspace.show(start)}")
     glob = a.get("glob", "")
     files = [start] if start.is_file() else _walk(start)
     hits: list[str] = []

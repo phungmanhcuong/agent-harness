@@ -73,7 +73,8 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
   and the strict MCP option with no server named, so a project's own `.claude` settings, hooks or MCP servers
   are not loaded. What the CLI reads for itself on this machine (its login, managed policy) is outside the
   harness's control and was not examined.
-- **A guard:** if `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set, the Claude CLI bills that key instead of the login, so the model
+- **A guard:** if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or one of the
+  `CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY` switches is set, the Claude CLI bills that key instead of the login, so the model
   refuses to start unless `--allow-api-key` is given.
 
 ## Tools
@@ -147,8 +148,11 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 - Without `--net`, macOS closes all networking for a command, `127.0.0.1` and local sockets included, so a test
   suite that opens a local port fails there. On Linux the command has a private loopback and such tests work.
 - With `--net` the command shares the machine's network: it can reach services on `127.0.0.1` too. Local
-  sockets of other programs stay closed on macOS (except the one for name lookups) and are hidden with `/run`
-  and `/tmp` on Linux.
+  sockets of other programs stay closed on macOS (except the one for name lookups). On Linux the ones under
+  `/run` and `/tmp` are hidden; sockets elsewhere, and "abstract" sockets, which belong to the network and not
+  to a folder, are reachable.
+- macOS closes local sockets for a command even inside its own temp folder, so a build that talks to its own
+  helper process over a socket fails there.
 - With `--net`, a command in `code` mode can send anything it can read anywhere: the workspace, and most of the
   home folder outside the blocked locations.
 
@@ -214,7 +218,7 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 
 | Mode | Check | What it does not check |
 |---|---|---|
-| `explore` | The answer has at least one `path:line` or `path:line-line`, and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. What counts as a reference: a token whose last part looks like a file name (a known extension, a dot file, `Makefile` and the like) or that names an existing file; `redis.prod:6379` and `ghcr.io/org/app:18` do not count. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
+| `explore` | Outside code blocks, the answer has at least one `path:line` or `path:line-line`, and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. What counts as a reference: a token whose last part looks like a file name (a known extension, a dot file, `Makefile` and the like), that names an existing file, or whose first folder exists in the workspace; `redis.prod:6379` and `library/python:3` do not count. This is a rule of thumb: a made-up path into a folder that does not exist, with an unknown ending, is not caught. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
 | `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote, `> "sentence" (URL)` on one or more `>` lines in a row (checked as a whole), of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing, typographic quotes, backticks and link marks are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
 | `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests. The harness lists the files changed by `edit` and `write` at the end; changes made by shell commands are not in that list, so the diff is what to read. |
 
@@ -236,7 +240,10 @@ line, written as things happen: the start, every message, each compaction with t
 events, the end), one `sub-N.jsonl` per sub-agent and `outputs/` for large tool results. codex, gemini-cli and
 pi use the same kind of file.
 
-`harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. A tool call that was cut
+`harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. The mode, the check
+command and the `--net`, `--unsafe-shell` and `--read-workspace` choices come from the record, and the command
+prints them before it starts: resume only a run folder you trust, because its check command will be run. The
+model does not come from the record; without `--model` the default is used. A tool call that was cut
 off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
 result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
 changed. Fetched pages and their text are remembered. Token counts continue (they are written on every line,

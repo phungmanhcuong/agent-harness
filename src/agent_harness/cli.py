@@ -43,7 +43,7 @@ def make_model(name: str, allow_api_key: bool) -> Model:
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", default="claude", help="'claude' (the Claude Code default), a Claude model id, or fake:SCRIPT.json")
     p.add_argument("--allow-api-key", action="store_true", help="run even when ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set (calls are then billed to it, not to the Claude Code login)")
-    p.add_argument("--max-turns", type=int, default=None)
+    p.add_argument("--max-turns", type=int, default=None, help="model calls before the run stops (default 50)")
     p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run")
 
 
@@ -94,6 +94,17 @@ def main(argv: list[str] | None = None) -> int:
         if a.command == "resume":
             agent = Agent.resume(model, a.run_dir, **changes)
             config = agent.config
+            # These come from the run's record, not from this command line: say so before anything runs.
+            taken = [f"mode {config.mode}"]
+            if config.check:
+                taken.append(f"check command `{config.check}`")
+            if config.unsafe_shell:
+                taken.append("shell without a sandbox")
+            if config.net:
+                taken.append("network on")
+            if config.read_workspace:
+                taken.append("workspace readable")
+            print(f"Resuming with the settings of the record: {', '.join(taken)}. Only resume a run folder you trust.", file=sys.stderr)
             result = agent.resume_run()
         else:
             config = Config(mode=a.command, **changes)

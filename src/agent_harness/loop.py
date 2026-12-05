@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -159,7 +160,12 @@ class Agent:
         loaded = load(run_dir / "transcript.jsonl")
         saved = dict(loaded.start.get("config", {}))
         saved.update(changes)
+        counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions")
         known = {f for f in Config.__dataclass_fields__ if f != "options"}
+        default = Config()
+        for k, v in saved.items():   # a record can be damaged: every value must have the type its field has
+            if k in known and (type(v) is not type(getattr(default, k))):
+                raise ValueError(f"{run_dir}: the recorded setting {k} has the wrong type ({v!r})")
         config = Config(**{k: v for k, v in saved.items() if k in known})
         if run_dir.parent.name != "runs" or run_dir.parent.parent.name != ".harness":
             raise ValueError(f"not a run folder (expected <workspace>/.harness/runs/<run>): {run_dir}")
@@ -170,14 +176,16 @@ class Agent:
         agent._logged_fetched |= loaded.fetched
         agent._finished = loaded.end
         agent._subs = len(list(run_dir.glob("sub-*.jsonl")))
-        counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions")
-        for k in counted:
-            setattr(agent.usage, k, int(loaded.usage.get(k, 0)))
-        for sub in sorted(run_dir.glob("sub-*.jsonl")):   # pages a sub-agent fetched, also if its answer was never recorded
+        for sub in sorted(run_dir.glob("sub-*.jsonl")):   # what a sub-agent fetched and used, also if its answer was never recorded
             try:
-                loaded.fetched |= load(sub).fetched
+                part = load(sub)
             except ValueError:
                 continue
+            loaded.fetched |= part.fetched
+            for k in counted:   # every line carries the whole run's usage so far, so the largest is the latest
+                loaded.usage[k] = max(int(loaded.usage.get(k, 0)), int(part.usage.get(k, 0)))
+        for k in counted:
+            setattr(agent.usage, k, int(loaded.usage.get(k, 0)))
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
         for url in loaded.fetched:
@@ -267,7 +275,7 @@ class Agent:
             problems = [f"the token limit of {c.max_tokens} was reached"]
         if status != DONE:   # not an accepted answer: show the latest thing the model said
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
-        self.transcript.end(status, answer, {**asdict(self.usage), "tokens": self.usage.tokens})
+        self.transcript.end(status, answer, {**{k: v for k, v in asdict(self.usage).items() if k != "extra"}, "tokens": self.usage.tokens})
         return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed))
 
     def _add(self, m: Message) -> None:
@@ -316,7 +324,7 @@ class Agent:
                 continue
             size = context.size(self.messages)
             if not reply.input_tokens and not reply.output_tokens:  # a model that reports no usage
-                reply = Reply(reply.text, reply.tool_calls, size, context.tokens(reply.text))
+                reply = Reply(reply.text, reply.tool_calls, size, context.size([Message("assistant", reply.text, reply.tool_calls)]))
             elif reply.input_tokens:
                 # The 4-characters rule can be far off (code, JSON, other scripts). The model's own count says
                 # by how much. A call costs a fixed part (system text, tool descriptions) plus the conversation:
@@ -339,11 +347,10 @@ class Agent:
         # All in real tokens (estimate times factor), so a factor that changes between two checks cannot shift the marks.
         real, limit, full = now * f, room * context.COMPACT_AT, room * 0.95
         # After a compaction that could not get under the limit (a huge task text, say), wait until the
-        # conversation has grown again instead of paying for a new attempt every turn. The wait ends at the
-        # latest when the window is nearly full, unless the last attempt itself ended there: then no attempt
-        # can help, and only growth earns a new one.
+        # conversation has grown again instead of paying for a new attempt every turn. If the last attempt did
+        # get under the limit, the wait ends at the latest when the window is nearly full.
         wait = self._compact_floor * context.REGROW
-        if real <= max(limit, wait if self._compact_floor >= full else min(wait, full)):
+        if real <= max(limit, wait if self._compact_floor >= limit else min(wait, full)):
             return
         cut = context.split_point(self.messages, int(room * context.KEEP_TAIL_SHARE / f))
         masked = context.mask(self.messages, cut)
@@ -410,8 +417,13 @@ class Agent:
             text = "ERROR: " + text
         with self._lock:   # the fingerprint is of the full result, before a large one is moved to a file
             self._keys[tc.id] = hashlib.sha256(json.dumps([tc.name, tc.args, text], sort_keys=True, default=str).encode()).hexdigest()
-        name = f"{self.name}-{tc.id}-{tc.name}.txt".lstrip("-")   # sub-agents share the run folder, so their name is part of it
-        text = context.spill(text, self.run_dir / "outputs", name, self.ctx.workspace.show(self.run_dir / "outputs" / name))
+        # Sub-agents share the run folder, so their name is part of the file name. The tool name comes from the
+        # model and may be anything, so only plain characters of it are used.
+        name = f"{self.name}-{tc.id}-{re.sub(r'[^A-Za-z0-9_.-]', '_', tc.name)[:40]}.txt".lstrip("-")
+        try:
+            text = context.spill(text, self.run_dir / "outputs", name, self.ctx.workspace.show(self.run_dir / "outputs" / name))
+        except OSError as e:
+            text = text[: context.SPILL_KEEP] + f"\n[... the rest was cut: it could not be saved to a file ({e})]"
         return Message("tool", text, tool_call_id=tc.id, tool_name=tc.name, is_error=error)
 
     def spawn(self, task: str) -> str:

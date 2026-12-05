@@ -82,13 +82,19 @@ def usage_tokens(usage: Any) -> tuple[int, int]:
     return n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens")
 
 
+OTHER_BILLING = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+                 "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+
+
 class ClaudeSDKModel:
     def __init__(self, model: str | None = None, allow_api_key: bool = False, timeout: float = 600) -> None:
-        # With an API key in the environment the Claude CLI bills that key instead of using the login.
-        if not allow_api_key and (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+        # The point of this model is the Claude Code login. Each of these settings sends the calls somewhere
+        # else (an API key, a cloud account, another server), usually with a bill.
+        found = [n for n in OTHER_BILLING if os.environ.get(n)]
+        if found and not allow_api_key:
             raise ModelError(
-                "ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set, so calls would be billed to that key and not to the "
-                "Claude Code login. Unset it, or pass allow_api_key (--allow-api-key) if that is what you want."
+                f"{', '.join(found)} is set, so calls would not go through the Claude Code login and may be billed elsewhere. "
+                "Unset it, or pass allow_api_key (--allow-api-key) if that is what you want."
             )
         self.model = model
         self.timeout = timeout

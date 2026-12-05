@@ -164,7 +164,7 @@ def test_a_markdown_link_source_followed_by_punctuation() -> None:
     assert quotes(line) == [("python 3.12 introduced pep 695 type parameter syntax", "https://peps.python.org/pep-0695/")]
 
 
-@pytest.mark.parametrize("answer", ["See src/app.py:1 and scripts/missing:99.", "See src/app.py:1 and src/fake.zig:42.", "See src/app.py:1 and Dockerfile.prod:15."])
+@pytest.mark.parametrize("answer", ["See src/app.py:1 and src/missing:99.", "See src/app.py:1 and src/fake.zig:42.", "See src/app.py:1 and Dockerfile.prod:15."])
 def test_a_reference_to_a_missing_file_fails_whatever_its_ending(ws: Path, answer: str) -> None:
     r = Agent(FakeModel([answer] * 4), ws, Config()).run("q")
     assert r.status != DONE and "no such file" in r.problems[0]

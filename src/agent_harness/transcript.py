@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,7 +61,8 @@ def _row(raw: bytes) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise ValueError("not an object")
     usage = row.get("usage")
-    if usage is not None and not (isinstance(usage, dict) and all(isinstance(v, (int, float, dict)) and not isinstance(v, bool) for v in usage.values())):
+    if usage is not None and not (isinstance(usage, dict) and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in usage.values())):
         raise ValueError("usage is not a set of numbers")
     kind = row.get("type")
     if kind == "start" and not isinstance(row.get("config", {}), dict):
@@ -68,6 +70,8 @@ def _row(raw: bytes) -> dict[str, Any]:
     if kind == "message":
         Message.from_dict(row["message"])
     elif kind == "compaction":
+        if not isinstance(row["messages"], list) or not row["messages"]:
+            raise ValueError("messages is not a list of messages")
         for m in row["messages"]:
             Message.from_dict(m)
     elif kind == "event" and row.get("name") == "fetched" and not (isinstance(row["urls"], list) and all(isinstance(u, str) for u in row["urls"])):
@@ -112,8 +116,11 @@ def load(path: Path) -> Loaded:
                 out.fetched.update(str(u) for u in row["urls"])
             elif kind == "end":
                 out.end = row
-            if kind in ("message", "end") and isinstance(row.get("usage"), dict):
-                out.usage = row["usage"]
+            if kind == "message" and isinstance(row.get("usage"), dict):
+                # The whole run's usage so far (a sub-agent writes the main agent's). It only grows, so the
+                # largest value seen is the latest. An end line holds one agent's own share and is not used.
+                for k, v in row["usage"].items():
+                    out.usage[k] = max(out.usage.get(k, 0), v)
             if kind in ("message", "compaction"):
                 out.end = None  # work after an end line: the run was resumed
         except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError) as e:

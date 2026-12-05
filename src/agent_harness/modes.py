@@ -74,9 +74,8 @@ def _file_like(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     if (name.startswith(".") and len(name.strip(".")) > 1) or name.lower().split(".")[0] in _PLAIN_NAMES:
         return True   # a dot file such as .gitignore; Makefile, Dockerfile.prod
-    if "/" in path.strip("./"):
-        first = path.lstrip("./").split("/", 1)[0]
-        return "." not in first or path.startswith(("/", "./", "../"))   # a path, unless it starts like a host name
+    if path.startswith(("/", "../")):
+        return True   # leads out of the workspace: always worth an error
     return "." in name and name.rsplit(".", 1)[-1].lower() in _TEXT_ENDS
 
 
@@ -112,7 +111,18 @@ def _explore_check(ctx: Context, answer: str) -> list[str]:
         except Denied:
             return False
 
-    refs = _refs(answer, exists)
+    def folder(path: str) -> bool:
+        try:
+            return ctx.workspace.readable(path).is_dir()
+        except Denied:
+            return False
+
+    # A path without a file ending (scripts/build, library/python) counts when the file exists or at least
+    # its first folder does: scripts/missing is a wrong reference, library/python:3 is an image name.
+    def known(path: str) -> bool:
+        return exists(path) or ("/" in path.strip("./") and not path.startswith("/") and folder(path.lstrip("./").split("/", 1)[0]))
+
+    refs = _refs(without_code_blocks(answer), known)   # a path inside a code block is output, not a reference
     if not refs:
         return ["The answer has no path:line reference. Support each statement with one (for example src/app.py:42)."]
     problems = []
@@ -126,7 +136,7 @@ def _explore_check(ctx: Context, answer: str) -> list[str]:
         if not full.is_file():
             problems.append(f"{shown}: no such file (give the path relative to the workspace)")
             continue
-        count = len(full.read_bytes().decode("utf-8", errors="replace").splitlines())
+        count = count_lines(full)
         if not 1 <= first <= last <= count:
             problems.append(f"{shown}: the file has {count} lines")
     return problems
@@ -137,22 +147,44 @@ def report_path(ctx: Context) -> Path:
 
 
 MIN_QUOTE = 25
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+
+
 def without_code_blocks(text: str) -> str:
-    """The text without fenced code blocks. A block starts and ends with a line that begins with ``` or ~~~;
-    backticks in the middle of a line do not start one."""
+    """The text without fenced code blocks, as Markdown defines them: a block opens with a line of three
+    or more backticks or tildes (after a backtick fence the rest of the line has no backtick, so
+    ```code``` in a sentence opens nothing) and closes with a line of at least as many of the same."""
     out, fence = [], ""
     for line in text.splitlines():
-        mark = line.lstrip()[:3]
-        if not fence and mark in ("```", "~~~"):
-            fence = mark
-        elif fence and mark == fence:
+        m = _FENCE.match(line)
+        if not fence:
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence = m.group(1)
+            else:
+                out.append(line)
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
             fence = ""
-        elif not fence:
-            out.append(line)
     return "\n".join(out)
 
 
-_INLINE = re.compile(r"`[^`\n]*`")
+def without_code_spans(line: str) -> str:
+    """The line without inline code: a run of backticks up to the next run of the same length."""
+    return _SPAN.sub(" ", line)
+
+
+_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+
+
+def count_lines(path: Path) -> int:
+    """Lines of a file, read in pieces: a cited file can be large."""
+    count, last = 0, b"\n"
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            count += chunk.count(b"\n")
+            last = chunk[-1:]
+    return count + (last != b"\n")
+
+
 _LINK_MARK = re.compile(r" ?<https?://[^>\s]*>")   # with the space that page_text puts before it
 _FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
 
@@ -178,14 +210,14 @@ def quotes(report: str) -> list[tuple[str, str]]:
                 open_block = True
             if body:
                 blocks[-1].append(body)
-            if body and urls(_INLINE.sub(" ", body)) and body.rstrip(" .)]*_").endswith(tuple(urls(_INLINE.sub(" ", body))[-1:])):
+            if body and urls(without_code_spans(body)) and body.rstrip(" .)]*_").endswith(tuple(urls(without_code_spans(body))[-1:])):
                 open_block = False   # the source closes the quote; the next '>' line starts a new one
         else:
             open_block = False
     out = []
     for lines in blocks:
         text = " ".join(lines)
-        found = urls(_INLINE.sub(" ", text))   # a URL in backticks is code, not the source
+        found = urls(without_code_spans(text))   # a URL in backticks is code, not the source
         if not found:
             continue
         source = found[-1]
@@ -205,15 +237,25 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
         return [f"There is no report at {shown}. Write it with the write tool."]
     text = without_code_blocks(report.read_text(encoding="utf-8", errors="replace"))  # a URL inside a code block is not a citation
     pairs = quotes(text)
-    # What counts as cited: every URL outside code, except links that are part of a quoted sentence.
+    # What counts as cited: every URL outside code. In a quote (one or more '>' lines in a row), the URL at
+    # the end is the source; a link inside the quoted words is part of the quote if the source page has it.
     cited: list[str] = []
-    for line in text.splitlines():
-        found = urls(_INLINE.sub(" ", line))
-        if line.lstrip().startswith(">") and found:
-            # A link inside the quoted words is part of the quote only if the source page has that link.
+    block: list[str] = []
+
+    def close() -> None:
+        found = urls(without_code_spans(" ".join(block)))
+        if found:
             source_text = ctx.pages.get(norm_url(found[-1]), "")
-            found = [u for u in found[:-1] if u not in source_text] + found[-1:]
-        cited += found
+            cited.extend([u for u in found[:-1] if u not in source_text] + found[-1:])
+        block.clear()
+
+    for line in text.splitlines():
+        if line.lstrip().startswith(">"):
+            block.append(line.lstrip().lstrip(">"))
+            continue
+        close()
+        cited.extend(urls(without_code_spans(line)))
+    close()
     cited = list(dict.fromkeys(cited))
     if not cited:
         return [f"The report at {shown} cites no URL. Every claim needs the URL of a page fetched in this run."]

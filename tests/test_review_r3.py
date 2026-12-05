@@ -224,7 +224,7 @@ def test_check_output_goes_back_inside_marker_lines(ws: Path) -> None:
 
 
 def test_image_tags_and_hosts_with_ports_are_not_file_references(ws: Path) -> None:
-    assert references("Image ghcr.io/org/app:18, cache redis.prod:6379, see src/app.py:4 and docs/guide:3.") == [("src/app.py", 4), ("docs/guide", 3)]
+    assert references("Image ghcr.io/org/app:18, cache redis.prod:6379, see src/app.py:4 and docs/guide:3.") == [("src/app.py", 4)]
     (ws / "docs").mkdir()
     (ws / "docs" / "guide").write_text("a\nb\nc\n")
     assert Agent(FakeModel(["Image ghcr.io/org/app:18 is built from src/app.py:4, see docs/guide:3."]), ws, Config()).run("q").status == DONE

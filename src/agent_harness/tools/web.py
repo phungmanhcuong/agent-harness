@@ -72,9 +72,9 @@ def check_url(url: str, allow_private: bool = False) -> str:
         p = urllib.parse.urlsplit(url)
         port = p.port
     except ValueError as e:
-        raise ToolError(f"not a valid URL: {url} ({e})") from e
+        raise ToolError(f"not a valid URL: {_short(url)} ({e})") from e
     if p.scheme not in ("http", "https") or not p.hostname:
-        raise ToolError(f"only http and https URLs can be fetched: {url}")
+        raise ToolError(f"only http and https URLs can be fetched: {_short(url)}")
     if p.username or p.password:
         raise ToolError("URLs with a user name or password are not fetched")
     try:
@@ -113,6 +113,7 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self.opened.append(raw)
         # The certificate is still checked against the host name, not the address.
         self.sock = self.tls.wrap_socket(raw, server_hostname=self.host)
+        self.opened.append(self.sock)   # wrapping takes the connection over from `raw`: this is the one to close at the deadline
 
 
 def _pinned_opener(address: str, sockets: list[socket.socket]) -> urllib.request.OpenerDirector:
@@ -194,6 +195,13 @@ def page_text(body: str) -> tuple[str, str]:
     return p.title.strip(), re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+def _short(text: object, limit: int = 200) -> str:
+    """Text that came from a server (a URL from a redirect, a content type, an error), on one line and
+    short: it goes into an error message, outside the marker lines."""
+    one = re.sub(r"\s+", " ", str(text)).strip()
+    return one if len(one) <= limit else one[:limit] + "[...]"
+
+
 def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
     """GET with our own redirect loop, so every hop is checked. Returns (final url, content type, body)."""
     deadline = time.monotonic() + TOTAL_TIMEOUT
@@ -201,7 +209,7 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
     def left() -> float:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ToolError(f"{url} took longer than {TOTAL_TIMEOUT:.0f} s; given up")
+            raise ToolError(f"{_short(url)} took longer than {TOTAL_TIMEOUT:.0f} s; given up")
         return remaining
 
     # The socket's own timeout only limits the wait for the next byte. A server that sends a byte now and
@@ -240,10 +248,10 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
                 if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
                     url = urllib.parse.urljoin(url, e.headers["Location"])
                     continue
-                raise ToolError(f"HTTP {e.code} for {url}") from e
+                raise ToolError(f"HTTP {e.code} for {_short(url)}") from e
             except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError) as e:
                 left()   # if the time is up, say that instead of the error the cut produced
-                raise ToolError(f"cannot fetch {url}: {getattr(e, 'reason', e)}") from e
+                raise ToolError(f"cannot fetch {_short(url)}: {_short(getattr(e, 'reason', e))}") from e
             left()
             try:
                 return url, kind, data[:MAX_BYTES].decode(charset, errors="replace")
@@ -315,7 +323,7 @@ def _fetch(ctx: Context, a: dict[str, Any]) -> str:
     elif kind.startswith("text/") or kind in ("application/json", "application/xml"):
         title, text = "", body
     else:
-        raise ToolError(f"{final} is {kind}, not text; it cannot be read by this tool")
+        raise ToolError(f"{_short(final)} is {_short(kind, 60)}, not text; it cannot be read by this tool")
     out = _around(final, title, text, a["find"]) if "find" in a else _frame(final, title, text, max(0, int(a.get("start", 0))))
     # Both spellings count as fetched: the one asked for and the one the redirects ended at.
     for u in {norm_url(a["url"]), norm_url(final)}:

@@ -116,7 +116,7 @@ def test_sdk_prompt_is_json_so_a_tool_result_cannot_pose_as_a_turn() -> None:
 
 def test_sdk_model_refuses_to_run_on_an_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder")
-    with pytest.raises(ModelError, match="billed to that key"):
+    with pytest.raises(ModelError, match="ANTHROPIC_API_KEY is set"):
         ClaudeSDKModel()
     ClaudeSDKModel(allow_api_key=True)
 
