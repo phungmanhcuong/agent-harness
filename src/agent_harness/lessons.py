@@ -101,6 +101,28 @@ def paths_in(text: str) -> list[str]:
     return [m.group(1) for m in _PATHLIKE.finditer(text)]
 
 
+SKIP_DIRS = frozenset({".git", ".harness", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox"})
+
+
+def problem_of(lesson: dict[str, Any]) -> str:
+    return " ".join(str((lesson.get("evidence") or {}).get("problem", "")).split())[:200]
+
+
+def _exists(root: Path, name: str, seen: dict[str, bool]) -> bool:
+    """A path with a folder is looked up from the project root; a bare file name anywhere in the project."""
+    if name not in seen:
+        if "/" in name:
+            seen[name] = (root / name).exists()
+        else:
+            seen[name] = False
+            for _dir, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+                if name in files or name in dirs:
+                    seen[name] = True
+                    break
+    return seen[name]
+
+
 class LessonStore:
     def __init__(self, path: Path, workspace: str) -> None:
         self.path = path
@@ -198,18 +220,21 @@ class LessonStore:
         """The lessons that fit this task: same mode, usable, files they name still there, above MIN_SCORE."""
         lessons = self.all()
         usable = []
+        seen: dict[str, bool] = {}
         for x in lessons:
             if x["mode"] != mode or x["status"] not in ("new", "approved"):
                 continue
             if x["status"] == "new" and x.get("trust") not in USABLE_WITHOUT_APPROVAL and not use_unapproved:
                 continue
-            missing = [p for p in paths_in(x["text"]) if not (root / p).exists()]
-            if missing:
-                continue   # it names a file that is gone: the lesson may be out of date
+            named = paths_in(x["text"])
+            if named and not any(_exists(root, p, seen) for p in named):
+                continue   # every file it names is gone: the lesson is probably out of date
             usable.append(x)
         if not usable:
             return []
-        docs = [words(x["text"] + " " + str((x.get("evidence") or {}).get("problem", ""))) for x in usable]
+        # Score on the lesson and the start of its evidence: the same text the model will see. A long check output
+        # would otherwise drown the lesson's own words.
+        docs = [words(x["text"] + " " + problem_of(x)) for x in usable]
         query = words(task)
         df: dict[str, int] = {}
         for d in [*docs, query]:
@@ -235,7 +260,7 @@ class LessonStore:
         scored.sort(key=lambda s: -s[0])
         out, used = [], 0
         for _, x in scored[:MAX_USED]:
-            size = len(x["text"]) + len(str((x.get("evidence") or {}).get("problem", ""))[:200])
+            size = len(x["text"]) + len(problem_of(x))
             if used + size > MAX_CHARS:
                 break
             out.append(x)

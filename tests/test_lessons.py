@@ -225,3 +225,49 @@ def test_the_store_file_is_plain_json_lines(ws: Path) -> None:
     store_for(ws).add({"mode": "explore", "text": "T", "kind": "person", "trust": "person", "evidence": {}})
     rows = [json.loads(line) for line in store_for(ws).path.read_text().splitlines()]
     assert rows[0]["id"] == "L1" and rows[0]["workspace"] == str(ws.resolve())
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_code_run_that_fixes_a_failed_check_learns_from_the_real_change(ws: Path) -> None:
+    (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
+    check = "python3 -c \"import sys; sys.path.insert(0, 'src'); import money; assert money.fee() == 500, money.fee()\""
+    steps = [calls(call("read", path="src/money.py")),
+             calls(call("edit", path="src/money.py", old="4.99", new="5.00")), "Done: src/money.py:2",
+             calls(call("edit", path="src/money.py", old="5.00", new="500")), "Done: src/money.py:2"]
+    m = Model(steps, lesson="Amounts in money.py are whole cents (int): 5 dollars is 500.")
+    assert Agent(m, ws, Config(mode="code", check=check)).run("Raise the fee to 5 dollars.").status == DONE
+    lessons = store_for(ws).all()
+    assert len(lessons) == 1
+    x = lessons[0]
+    assert (x["kind"], x["trust"], x["status"]) == ("check_then_fixed", "outside", "new")   # check output is outside text
+    assert "-    return 4.99" in x["evidence"]["fix"] and "+    return 500" in x["evidence"]["fix"]   # the real change, start to end
+    assert "5.0" in x["evidence"]["problem"]                                                    # what the check said
+    later = Model(["Done: src/money.py:2"])
+    Agent(later, ws, Config(mode="code")).run("Change the fee in money.py again.")
+    assert "whole cents" not in later.systems[0]                                                # not used before approval
+
+
+def test_a_bare_file_name_is_found_anywhere_in_the_project(ws: Path) -> None:
+    (ws / "src" / "money.py").write_text("def fee():\n    return 500\n")
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "Amounts in money.py are whole cents, so the fee is 500.", "kind": "person", "trust": "person", "evidence": {}})
+    m = Model(["It is at src/money.py:2."])
+    Agent(m, ws, Config()).run("What is the fee in money.py?")
+    assert "whole cents" in m.systems[0]
+
+
+def test_a_lesson_stays_while_any_file_it_names_is_still_there(ws: Path) -> None:
+    store_for(ws).add({"mode": "explore", "text": "parse_config in src/app.py must stay simple; tests/test_gone.py showed it.",
+                       "kind": "person", "trust": "person", "evidence": {}})
+    m = Model(["It is at src/app.py:4."])
+    Agent(m, ws, Config()).run("Where is parse_config defined?")
+    assert "must stay simple" in m.systems[0]
+
+
+def test_long_evidence_does_not_drown_a_fitting_lesson(ws: Path) -> None:
+    noise = " ".join(f"word{i}" for i in range(400))      # a long check output, unrelated words
+    store_for(ws).add({"mode": "explore", "text": "parse_config lives in src/app.py; give its line from a search.", "kind": "person",
+                       "trust": "person", "evidence": {"problem": noise}})
+    m = Model(["It is at src/app.py:4."])
+    Agent(m, ws, Config()).run("Where is parse_config defined?")
+    assert "parse_config lives" in m.systems[0]
