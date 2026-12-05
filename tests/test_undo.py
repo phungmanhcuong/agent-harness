@@ -35,7 +35,8 @@ def test_the_harness_folder_and_ignored_files_are_not_in_snapshots(ws: Path) -> 
     (ws / "build").mkdir()
     (ws / "build" / "out.bin").write_text("x")
     (ws / ".harness" / "note.txt").write_text("x")
-    assert cp.changes(start, cp.snapshot("end")) == []
+    end = cp.snapshot("end")
+    assert start and end and cp.changes(start, end) == []
 
 
 def run_code(ws: Path, steps: list) -> Agent:
