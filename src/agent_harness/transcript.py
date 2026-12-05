@@ -73,7 +73,9 @@ class Loaded:
     usage: dict[str, Any] = field(default_factory=dict)
     changed: set[str] = field(default_factory=set)
     inbox_offset: int = 0
-    questions: int = 0        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
+    questions: int = 0
+    lessons_used: list[str] = field(default_factory=list)
+    check_failures: list[str] = field(default_factory=list)        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
     undone: bool = False
 
@@ -148,6 +150,10 @@ def load(path: Path) -> Loaded:
                 out.undone = True
             if kind == "event" and row.get("name") == "question" and re.fullmatch(r"q\d{1,9}", str(row.get("id", ""))):
                 out.questions = max(out.questions, int(str(row["id"])[1:]))
+            if kind == "event" and row.get("name") == "lessons_used" and isinstance(row.get("ids"), list):
+                out.lessons_used = [str(i) for i in row["ids"]]
+            if kind == "event" and row.get("name") == "check_failed" and isinstance(row.get("problems"), list):
+                out.check_failures.append("\n".join(str(p) for p in row["problems"]))
             if kind == "event" and row.get("name") == "inbox_read" and isinstance(row.get("offset"), int):
                 out.inbox_offset = row["offset"]
             if kind == "event" and row.get("name") == "changed" and isinstance(row.get("files"), list):

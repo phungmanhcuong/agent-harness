@@ -14,13 +14,13 @@ from typing import Any
 
 from .checkpoints import CheckpointError, describe, undo
 from .inbox import Inbox
-from .lessons import USABLE_WITHOUT_APPROVAL, store_for
+from .lessons import USABLE_WITHOUT_APPROVAL, problem_of, store_for
 from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
 from .modes import MODES, looks_like_test
 from .transcript import Listener
-from .ui.input import TerminalInput, start_reader
+from .ui.input import TerminalInput, start_reader, visible
 from .ui.terminal import TerminalView, follow
 from .ui.web import WebPage
 
@@ -193,7 +193,9 @@ def lessons_command(action: str, lid: str, folder: Path) -> int:
         for x in rows:
             needs = " (needs approval)" if x["status"] == "new" and x.get("trust") not in USABLE_WITHOUT_APPROVAL else ""
             print(f"{x['id']}  {x['status']}{needs}  {x['mode']}  shown {x.get('shown', 0)}, done {x.get('done', 0)}, failed {x.get('failed', 0)}")
-            print(f"      {x['text']}")
+            print(f"      {visible(x['text'])}")
+            if problem_of(x):
+                print(f"      evidence: {visible(problem_of(x))}")
         print(f"\nStored in {store.path} (outside the project).")
         return 0
     lesson = store.get(lid)

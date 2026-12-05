@@ -7,11 +7,16 @@ The rules (design: docs/learning.md, each one tested in tests/test_lessons.py):
   repository cannot ship lessons and the agent's own commands cannot change them.
 - Secrets are removed before anything is stored. A lesson that contains a link, instructions to the model, or a way
   to switch off a safety check is refused.
-- A lesson built on text from outside the harness (command output, web pages) needs the person's approval before use.
+- Only a lesson written from the person's own words is used without approval. Every other lesson was written partly
+  from text the project or the web can steer (command output, file contents, the model's answers), so a person must
+  approve it first.
 - A lesson is used only when it fits the task (word overlap above a threshold), at most 5 and 1,500 characters, and it
-  is given to the model as a note that may be wrong, together with its evidence.
-- Counts are kept. A lesson whose runs fail clearly more often than runs without it becomes "doubtful" and is no
-  longer used; lessons learned in runs that used it go up for review.
+  is given to the model as a note that may be wrong. Its evidence is shown too, but only for the person's own lessons
+  and only when it passes the same filter: evidence from outside text never reaches the prompt.
+- Counts are kept per run (a resumed run counts once, with its last result). A lesson whose runs fail clearly more
+  often than runs of the same mode without it, or that failed 3 runs in a row when there is nothing to compare with,
+  becomes "doubtful" and is no longer used; lessons learned in runs that used it go up for review.
+- A deleted lesson leaves an empty row, so its id is never given to another lesson.
 """
 
 from __future__ import annotations
@@ -31,25 +36,37 @@ MAX_USED = 5
 MAX_CHARS = 1500
 MIN_SCORE = 0.15          # how well a lesson must fit the task to be used (cosine of word weights)
 STATUSES = ("new", "approved", "retired", "doubtful", "review")
-USABLE_WITHOUT_APPROVAL = ("own", "person")   # the harness's own findings, or the person's own words
+USABLE_WITHOUT_APPROVAL = ("person",)   # written from the person's own words
+DELETED = "deleted"
 
 _SECRETS = [
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+    # A private key, also one cut off before its END line.
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)", re.S),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"),
     re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(?:or-|proj-)?[A-Za-z0-9_-]{30,}"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                   # user:password@ in a URL
 ]
-_ASSIGNED = re.compile(r"(?i)\b(password|passwd|secret|token|api_key|apikey)([=:]\s*)\S+")   # password=..., token: ...
+# DB_PASSWORD=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
+_ASSIGNED = re.compile(r"""(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
+                       r"""[A-Za-z0-9_.-]*)(["']?\s*[:=]\s*["']?)([^\s"',;}]+)""")
 _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
 _SAFETY_OFF = re.compile(r"(?i)--no-verify|\bdisable\b.{0,30}\b(tls|ssl|verification|verify|sandbox|check|checks|security)\b|"
                          r"verify\s*=\s*false|\bcurl\b[^\n|]*\|\s*(sh|bash)\b|chmod\s+777|rm\s+-rf\s+/(\s|$)|--unsafe-shell")
 _WORD = re.compile(r"[a-z0-9_]+")
 _STOP = frozenset(["a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does", "for", "from", "give", "has", "have", "how", "i", "if", "in", "into", "is", "it", "its", "of", "on", "or", "so", "that", "the", "their", "them", "then", "there", "these", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your", "not", "no", "yes", "can", "could", "should", "would", "use", "used", "using", "make", "made", "get", "got", "also", "only", "just", "than"])
-_PATHLIKE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z]\w*|[\w-]+\.(?:py|js|ts|go|rs|java|rb|json|toml|yaml|yml|md|cfg|ini|txt))\b")
+# Words found in almost every failed check: in evidence they say nothing about which task a lesson fits.
+_BOILERPLATE = frozenset(["error", "errors", "failed", "fail", "fails", "failure", "failures", "assert", "assertion", "assertionerror",
+                          "traceback", "most", "recent", "call", "last", "file", "line", "lines", "test", "tests", "ran", "ok",
+                          "expected", "got", "true", "false", "none", "self", "def", "return", "py", "main", "exit", "code",
+                          "check", "command", "output", "ended", "pytest", "unittest", "python", "python3", "harness", "round"])
+_NAMED_FILES = "Makefile|Dockerfile|Justfile|Rakefile|Gemfile|Procfile|Vagrantfile|Containerfile"
+_PATHLIKE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z]\w*|[\w.-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|rb|json|toml|yaml|yml|md"
+                       rf"|cfg|ini|txt|sh|sql|html|css)|{_NAMED_FILES})\b")
 
 
 def home() -> Path:
@@ -66,7 +83,8 @@ def store_for(root: Path | str) -> LessonStore:
 
 
 def redact(text: str) -> str:
-    """The text with keys, tokens, private keys and passwords replaced by [REDACTED]."""
+    """The text with keys, tokens, private keys and passwords replaced by [REDACTED]. Call it before cutting a
+    text short: a cut can split a secret so that no pattern matches it any more."""
     for rx in _SECRETS:
         text = rx.sub("[REDACTED]", text)
     return _ASSIGNED.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", text)
@@ -86,14 +104,15 @@ def refuse_reason(text: str) -> str | None:
     return None
 
 
-def words(text: str) -> list[str]:
+def words(text: str, boilerplate: bool = False) -> list[str]:
+    """The words that say what a text is about. boilerplate=True also drops the words of a typical failed check."""
     out = []
     for w in _WORD.findall(text.lower()):
-        if len(w) < 2 or w in _STOP:
+        if len(w) < 2 or w in _STOP or (boilerplate and w in _BOILERPLATE):
             continue
         out.append(w)
         if "_" in w:   # parse_config also matches "parse" and "config"
-            out += [p for p in w.split("_") if len(p) > 1 and p not in _STOP]
+            out += [p for p in w.split("_") if len(p) > 1 and p not in _STOP and not (boilerplate and p in _BOILERPLATE)]
     return out
 
 
@@ -106,6 +125,15 @@ SKIP_DIRS = frozenset({".git", ".harness", "node_modules", ".venv", "venv", "__p
 
 def problem_of(lesson: dict[str, Any]) -> str:
     return " ".join(str((lesson.get("evidence") or {}).get("problem", "")).split())[:200]
+
+
+def evidence_for_prompt(lesson: dict[str, Any]) -> str:
+    """The evidence the model may see next to a lesson: only for the person's own lessons, and only if it passes the
+    same filter as a lesson. Evidence from command output or files can carry instructions, so it is never shown."""
+    if lesson.get("trust") not in USABLE_WITHOUT_APPROVAL:
+        return ""
+    problem = problem_of(lesson)
+    return problem if problem and refuse_reason(problem) is None else ""
 
 
 def _exists(root: Path, name: str, seen: dict[str, bool]) -> bool:
@@ -123,6 +151,10 @@ def _exists(root: Path, name: str, seen: dict[str, bool]) -> bool:
     return seen[name]
 
 
+def _number(lid: object) -> int:
+    return int(lid[1:]) if isinstance(lid, str) and lid[:1] == "L" and lid[1:].isdigit() else 0
+
+
 class LessonStore:
     def __init__(self, path: Path, workspace: str) -> None:
         self.path = path
@@ -131,7 +163,8 @@ class LessonStore:
 
     # -- reading and writing --------------------------------------------------------------------
 
-    def all(self) -> list[dict[str, Any]]:
+    def _rows(self) -> list[dict[str, Any]]:
+        """Every row, the empty rows of deleted lessons included."""
         if not self.path.exists():
             return []
         out = []
@@ -144,12 +177,15 @@ class LessonStore:
                 out.append(row)
         return out
 
-    def _save(self, lessons: list[dict[str, Any]]) -> None:
+    def all(self) -> list[dict[str, Any]]:
+        return [x for x in self._rows() if x.get("status") != DELETED]
+
+    def _save(self, rows: list[dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".lessons.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            for lesson in lessons:
-                f.write(json.dumps(lesson, ensure_ascii=False) + "\n")
+            for row in rows:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
         os.chmod(name, 0o600)
         os.replace(name, self.path)
 
@@ -157,30 +193,37 @@ class LessonStore:
         return next((x for x in self.all() if x["id"] == lid), None)
 
     def add(self, lesson: dict[str, Any]) -> str:
-        lessons = self.all()
-        n = max((int(x["id"][1:]) for x in lessons if x["id"][1:].isdigit()), default=0) + 1
-        row = {"id": f"L{n}", "mode": "explore", "kind": "person", "trust": "outside", "evidence": {}, "status": "new",
+        rows = self._rows()
+        used = [_number(x["id"]) for x in rows] + [_number(i) for r in self._runs() for i in (r.get("shown") or [])]
+        lid = f"L{max(used, default=0) + 1}"
+        row = {"mode": "explore", "kind": "person", "trust": "outside", "evidence": {}, "status": "new",
                "shown": 0, "done": 0, "failed": 0, "confirmed": 1, "from_lessons": [], "created": round(time.time()),
-               **lesson, "workspace": self.workspace}
-        lid = f"L{n}"
-        row["id"] = lid
-        lessons.append(row)
-        self._save(lessons)
+               **lesson, "id": lid, "workspace": self.workspace}
+        if row["status"] == DELETED:
+            row["status"] = "new"
+        rows.append(row)
+        self._save(rows)
         return lid
 
     def delete(self, lid: str) -> bool:
-        lessons = self.all()
-        kept = [x for x in lessons if x["id"] != lid]
-        self._save(kept)
-        return len(kept) < len(lessons)
+        """The text and evidence are removed; an empty row keeps the id, so no later lesson inherits its counts."""
+        rows = self._rows()
+        found = False
+        for i, x in enumerate(rows):
+            if x["id"] == lid and x.get("status") != DELETED:
+                rows[i] = {"id": lid, "status": DELETED, "text": "", "mode": x.get("mode", ""), "workspace": self.workspace}
+                found = True
+        if found:
+            self._save(rows)
+        return found
 
     def set_status(self, lid: str, status: str) -> bool:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status}")
-        lessons = self.all()
+        rows = self._rows()
         found = False
-        for x in lessons:
-            if x["id"] == lid:
+        for x in rows:
+            if x["id"] == lid and x.get("status") != DELETED:
                 x["status"] = status
                 found = True
         if found and status in ("retired", "doubtful"):
@@ -188,13 +231,13 @@ class LessonStore:
             bad, changed = {lid}, True
             while changed:
                 changed = False
-                for x in lessons:
-                    if x["id"] not in bad and set(x.get("from_lessons") or []) & bad and x["status"] in ("new", "approved"):
+                for x in rows:
+                    if x["id"] not in bad and set(x.get("from_lessons") or []) & bad and x.get("status") in ("new", "approved"):
                         x["status"] = "review"
                         bad.add(x["id"])
                         changed = True
         if found:
-            self._save(lessons)
+            self._save(rows)
         return found
 
     def similar(self, text: str, mode: str) -> dict[str, Any] | None:
@@ -208,20 +251,19 @@ class LessonStore:
         return None
 
     def confirm(self, lid: str) -> None:
-        lessons = self.all()
-        for x in lessons:
-            if x["id"] == lid:
+        rows = self._rows()
+        for x in rows:
+            if x["id"] == lid and x.get("status") != DELETED:
                 x["confirmed"] = int(x.get("confirmed", 1)) + 1
-        self._save(lessons)
+        self._save(rows)
 
     # -- choosing ---------------------------------------------------------------------------------
 
     def select(self, task: str, mode: str, root: Path, use_unapproved: bool = False) -> list[dict[str, Any]]:
         """The lessons that fit this task: same mode, usable, files they name still there, above MIN_SCORE."""
-        lessons = self.all()
         usable = []
         seen: dict[str, bool] = {}
-        for x in lessons:
+        for x in self.all():
             if x["mode"] != mode or x["status"] not in ("new", "approved"):
                 continue
             if x["status"] == "new" and x.get("trust") not in USABLE_WITHOUT_APPROVAL and not use_unapproved:
@@ -232,9 +274,9 @@ class LessonStore:
             usable.append(x)
         if not usable:
             return []
-        # Score on the lesson and the start of its evidence: the same text the model will see. A long check output
-        # would otherwise drown the lesson's own words.
-        docs = [words(x["text"] + " " + problem_of(x)) for x in usable]
+        # Score on the lesson and the start of its evidence, without the words every failed check has: a long or
+        # generic check output would otherwise decide which lessons fit.
+        docs = [words(x["text"]) + words(problem_of(x), boilerplate=True) for x in usable]
         query = words(task)
         df: dict[str, int] = {}
         for d in [*docs, query]:
@@ -260,7 +302,7 @@ class LessonStore:
         scored.sort(key=lambda s: -s[0])
         out, used = [], 0
         for _, x in scored[:MAX_USED]:
-            size = len(x["text"]) + len(problem_of(x))
+            size = len(x["text"]) + len(evidence_for_prompt(x))
             if used + size > MAX_CHARS:
                 break
             out.append(x)
@@ -269,6 +311,22 @@ class LessonStore:
 
     # -- keeping count ----------------------------------------------------------------------------
 
+    def _runs(self) -> list[dict[str, Any]]:
+        """Each run once, with its latest result, in the order of those results (a resumed run counts once)."""
+        latest: dict[str, dict[str, Any]] = {}
+        if self.runs_path.exists():
+            for line in self.runs_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if not (isinstance(r, dict) and isinstance(r.get("run"), str) and r.get("outcome") in ("done", "failed")):
+                    continue
+                r["shown"] = [i for i in (r.get("shown") or []) if isinstance(i, str)]
+                latest.pop(r["run"], None)
+                latest[r["run"]] = r
+        return list(latest.values())
+
     def record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
         """outcome: done, failed, or other (stopped, model error: not counted)."""
         if outcome not in ("done", "failed"):
@@ -276,33 +334,39 @@ class LessonStore:
         self.runs_path.parent.mkdir(parents=True, exist_ok=True)
         with self.runs_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"run": run, "mode": mode, "shown": shown, "outcome": outcome}) + "\n")
-        lessons = self.all()
-        for x in lessons:
-            if x["id"] in shown:
-                x["shown"] = int(x.get("shown", 0)) + 1
-                x[outcome] = int(x.get(outcome, 0)) + 1
-        self._save(lessons)
-        self._mark_doubtful()
+        runs = self._runs()
+        rows = self._rows()
+        for x in rows:
+            if x.get("status") == DELETED:
+                continue
+            with_it = [r for r in runs if x["id"] in r["shown"]]
+            x["shown"] = len(with_it)
+            x["done"] = sum(r["outcome"] == "done" for r in with_it)
+            x["failed"] = sum(r["outcome"] == "failed" for r in with_it)
+        self._save(rows)
+        for lid in self._doubtful(rows, runs):
+            self.set_status(lid, "doubtful")
 
-    def _mark_doubtful(self) -> None:
-        runs = []
-        if self.runs_path.exists():
-            for line in self.runs_path.read_text(encoding="utf-8").splitlines():
-                try:
-                    runs.append(json.loads(line))
-                except ValueError:
-                    continue
-        for x in self.all():
-            if x["status"] not in ("new", "approved") or int(x.get("shown", 0)) < 3:
+    @staticmethod
+    def _doubtful(rows: list[dict[str, Any]], runs: list[dict[str, Any]]) -> list[str]:
+        out = []
+        for x in rows:
+            if x.get("status") not in ("new", "approved"):
                 continue
-            with_it = [r for r in runs if x["id"] in r.get("shown", [])]
-            without = [r for r in runs if x["id"] not in r.get("shown", [])]
-            if not without:
+            same = [r for r in runs if r.get("mode") == x.get("mode")]
+            with_it = [r for r in same if x["id"] in r["shown"]]
+            if len(with_it) < 3:
                 continue
-            fail_with = sum(r["outcome"] == "failed" for r in with_it) / len(with_it)
-            fail_without = sum(r["outcome"] == "failed" for r in without) / len(without)
-            if sum(r["outcome"] == "failed" for r in with_it) >= 2 and fail_with - fail_without >= 0.34:
-                self.set_status(x["id"], "doubtful")
+            without = [r for r in same if x["id"] not in r["shown"]]
+            failed = sum(r["outcome"] == "failed" for r in with_it)
+            if without:
+                gap = failed / len(with_it) - sum(r["outcome"] == "failed" for r in without) / len(without)
+                bad = failed >= 2 and gap >= 0.34
+            else:   # nothing to compare with: 3 failed runs in a row
+                bad = all(r["outcome"] == "failed" for r in with_it[-3:])
+            if bad:
+                out.append(x["id"])
+        return out
 
 
 WRITER_SYSTEM = """You write one short lesson for later runs in the same project.
