@@ -72,6 +72,8 @@ class Loaded:
     usage: dict[str, Any] = field(default_factory=dict)
     changed: set[str] = field(default_factory=set)
     inbox_offset: int = 0
+    checkpoints: list[str] = field(default_factory=list)
+    undone: bool = False
 
 
 def _row(raw: bytes) -> dict[str, Any]:
@@ -138,6 +140,10 @@ def load(path: Path) -> Loaded:
                 out.fetched.update(str(u) for u in row["urls"])
             elif kind == "end":
                 out.end = row
+            if kind == "event" and row.get("name") == "checkpoint" and isinstance(row.get("commit"), str):
+                out.checkpoints.append(row["commit"])
+            if kind == "event" and row.get("name") == "undone":
+                out.undone = True
             if kind == "event" and row.get("name") == "inbox_read" and isinstance(row.get("offset"), int):
                 out.inbox_offset = row["offset"]
             if kind == "event" and row.get("name") == "changed" and isinstance(row.get("files"), list):

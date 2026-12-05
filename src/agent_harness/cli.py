@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from .checkpoints import CheckpointError, describe, undo
 from .inbox import Inbox
 from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
@@ -97,6 +98,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("run_dir")
     s.add_argument("text", nargs="?", default="", help="the message")
     s.add_argument("--stop", action="store_true", help="ask the run to stop after the step in progress")
+    u = sub.add_parser("undo", help="put back every file a code run changed, as it was before the run")
+    u.add_argument("run_dir")
+    u.add_argument("--force", action="store_true", help="also put back files that were changed after the run (those later changes are lost)")
     w = sub.add_parser("watch", help="follow a run from another terminal, from its start until it ends")
     w.add_argument("run_dir")
     w.add_argument("--verbose", action="store_true", help="also show the full result of every tool call")
@@ -111,9 +115,16 @@ def report(result: Result, config: Config) -> None:
     print(f"\n[{result.status}] {u.seconds:.0f} s, {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens{cost}, "
           f"{u.compactions} compactions. Run folder: {result.run_dir}", file=err)
     if config.mode == "code":
-        print(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not tracked; "
-              "look at the diff.", file=err)
-        tests = [f for f in result.changed if looks_like_test(f)]
+        if result.changes is not None:
+            print(f"  Changed: {describe(result.changes)}", file=err)
+            paths = [c["path"] for c in result.changes]
+            if result.changes:
+                print(f"  Undo all changes of this run: harness undo {result.run_dir}", file=err)
+        else:
+            print(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not "
+                  "tracked (no snapshots: git is missing or the project is too large); look at the diff.", file=err)
+            paths = list(result.changed)
+        tests = [f for f in paths if looks_like_test(f)]
         if tests:
             print(f"  Test files changed by the agent: {', '.join(tests)}. Read these first: the check can pass because a test changed.", file=err)
         if not config.check:
@@ -173,6 +184,13 @@ def main(argv: list[str] | None = None) -> int:
             box.post({"type": "message", "text": a.text.strip()})
         if a.stop:
             box.post({"type": "stop"})
+        return 0
+    if a.command == "undo":
+        try:
+            print(undo(Path(a.run_dir), force=a.force))
+        except (ValueError, OSError, CheckpointError) as e:
+            print(f"harness: {e}", file=sys.stderr)
+            return 2
         return 0
     if a.command == "watch":
         run_dir = Path(a.run_dir)

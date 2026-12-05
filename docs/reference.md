@@ -13,6 +13,7 @@ A test (`tests/test_docs.py`) fails if a command-line option or a setting is mis
 | `harness resume RUN_DIR` | Continue a run that stopped or was interrupted. |
 | `harness watch RUN_DIR` | Follow a run from another terminal, from its start until it ends. |
 | `harness say RUN_DIR "text"` | Send a message to a running agent; it reads it before its next step. |
+| `harness undo RUN_DIR` | Put back every file a code run changed, as it was before the run. |
 
 Run them as `uv run harness ...` from the repository, or as `harness ...` once the package is installed.
 
@@ -62,6 +63,15 @@ the turn count starts again.
 | Option | Default | Meaning |
 |---|---|---|
 | `--stop` | off | Ask the run to stop after the step in progress. It ends with the status `stopped` and can be resumed. |
+
+### Options of `undo`
+
+A code run takes snapshots of the project (in a hidden git repository in `.harness/shadow.git`) before it starts
+and after every step that could change files, so undo also covers changes made by shell commands. It needs git.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--force` | off | Also put back files that were changed after the run. Your later changes to those files are lost. |
 
 ### Options of `watch`
 

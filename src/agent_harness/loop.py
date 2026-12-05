@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import context
+from .checkpoints import CheckpointError, Checkpoints
 from .inbox import Inbox
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
@@ -61,6 +62,7 @@ class Result:
     run_dir: Path
     problems: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)   # files written by the edit and write tools
+    changes: list[dict[str, Any]] | None = None         # every file the run changed, from the snapshots; None if not known
 
     @property
     def ok(self) -> bool:
@@ -146,6 +148,10 @@ class Agent:
         self._allow_all_edits = False
         self._allowed_commands: set[str] = set()
         self._questions = 0
+        # Code runs take snapshots of the project, so every change can be listed and undone.
+        self.checkpoints: Checkpoints | None = Checkpoints(self.ctx.workspace.root, self.run_dir) if (
+            _parent is None and self.mode.name == "code") else None
+        self.result_changes: list[dict[str, Any]] | None = None
         self._resumed_at = 0.0   # a stop posted before a resume belongs to the earlier part of the run
         # Only the main agent has an inbox: a person talks to the run, not to a sub-agent.
         self.inbox: Inbox | None = Inbox(self.run_dir / "inbox.jsonl") if _parent is None else None
@@ -233,6 +239,7 @@ class Agent:
             raise ValueError("the task is empty")
         cfg = {k: v for k, v in asdict(self.config).items() if k != "options"}
         self.transcript.start(self.mode.name, task, cfg)
+        self._snapshot_files("start")
         self._add(Message("user", task))
         return self._loop()
 
@@ -259,6 +266,8 @@ class Agent:
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
         agent._finished = loaded.end
+        if agent.checkpoints is not None and loaded.checkpoints:
+            agent.checkpoints.start, agent.checkpoints.last = loaded.checkpoints[0], loaded.checkpoints[-1]
         agent._resumed_at = time.time()
         if agent.inbox is not None:
             agent.inbox.offset = loaded.inbox_offset
@@ -367,6 +376,8 @@ class Agent:
             self._log_fetched()   # before the results: a run cut right after them still knows its pages
             for m in results:
                 self._add(m)
+            if any(tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL) for tc in calls):
+                self._snapshot_files(f"after step {self.usage.model_calls}")
             self._read_inbox()
             self._wait_while_paused()
             if self._stop_requested.is_set():   # after the step in progress, never in the middle of it
@@ -383,12 +394,18 @@ class Agent:
             problems = [f"the turn limit of {c.max_turns} was reached"]
         elif status == TOKEN_LIMIT:
             problems = [f"the token limit of {c.max_tokens} was reached"]
+        if self.checkpoints is not None and self.checkpoints.start and self.checkpoints.last:
+            try:
+                self.result_changes = self.checkpoints.changes(self.checkpoints.start, self.checkpoints.last)
+                self.transcript.event("changes", files=self.result_changes)
+            except CheckpointError as e:
+                self.transcript.event("checkpoints_off", reason=str(e))
         self.usage.seconds = self._elapsed()
         self.transcript.event("finished", usage=self._snapshot())   # the final figures, where a resume reads them
         if status != DONE:   # not an accepted answer: show the latest thing the model said
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
         self.transcript.end(status, answer, {**{k: v for k, v in asdict(self.usage).items() if k != "extra"}, "tokens": self.usage.tokens})
-        return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed))
+        return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed), self.result_changes)
 
     def _add(self, m: Message) -> None:
         self.messages.append(m)
@@ -528,6 +545,16 @@ class Agent:
             self.transcript.event("changed", files=sorted(files))
 
     # -- tools ------------------------------------------------------------------------------
+
+    def _snapshot_files(self, label: str) -> None:
+        cp = self.checkpoints
+        if cp is None or not cp.ok:
+            return
+        commit = cp.snapshot(label)
+        if commit:
+            self.transcript.event("checkpoint", label=label, commit=commit)
+        else:
+            self.transcript.event("checkpoints_off", reason=cp.reason)
 
     def _wait_while_paused(self) -> None:
         if not self._pause_requested.is_set() or self._stop_requested.is_set():

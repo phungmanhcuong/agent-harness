@@ -314,12 +314,17 @@ def test_explore_references_in_more_shapes(ws: Path) -> None:
 
 # ---- command line ---------------------------------------------------------------------------------
 
-def test_code_mode_always_says_that_shell_changes_are_not_listed(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_code_mode_always_says_what_changed_and_what_was_not_checked(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
     script = tmp_path / "s.json"
     script.write_text(json.dumps(["Nothing to change."]))
     assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}"]) == 0
     err = capsys.readouterr().err
-    assert "edit and write: none" in err and "shell commands are not tracked" in err and "No check command was given" in err
+    assert "Changed: nothing" in err and "No check command was given" in err
+    # Without snapshots (no git), the summary says that changes made by commands are not tracked.
+    monkeypatch.setattr("agent_harness.checkpoints.shutil.which", lambda name: None)
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}"]) == 0
+    assert "shell commands are not tracked" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("steps", ['[{"tool_calls": [{}]}]', '{"not": "a list"}', "not json", "[3]"])
