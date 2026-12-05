@@ -1,9 +1,99 @@
 # agent-harness
 
-A small agent harness in Python with three modes. Work in progress: see `docs/` for the design and the survey behind it.
+A small agent harness in Python with three modes: **explore** a code base, **research** a question from web
+sources, and change **code** in a sandbox. In each mode the harness, not the model, decides when the work is
+done, with a check the model cannot talk its way past.
+
+| Mode | You ask | The agent may change | The run is done when |
+|---|---|---|---|
+| `explore` | a question about a code base | nothing | every `path:line` in the answer exists |
+| `research` | a question to answer from sources | only its report folder | every URL in the report was fetched in this run |
+| `code` | a change to make | only the workspace, in a sandbox | your check command exits with 0 |
+
+It is about 1,200 statements with no dependency besides the model client. It was built after reading the source
+of 16 open-source harnesses; what each one does is in [docs/survey.md](docs/survey.md), and the choices made here
+are in [docs/design.md](docs/design.md).
+
+## Start in 5 minutes
+
+You need Python 3.10 or newer, [uv](https://docs.astral.sh/uv/), and Claude Code installed and logged in (the
+harness calls Claude through the Claude Agent SDK, which uses that login).
+
+```sh
+git clone https://github.com/phungmanhcuong/agent-harness && cd agent-harness
+uv sync --extra claude
+
+# 1. Ask about a code base (read-only)
+uv run harness explore "How does a run end, and what happens when the end check fails?" --dir .
+
+# 2. Research a question; the report goes to ./reports/<run>/report.md
+uv run harness research "What does RFC 9110 say about the 418 status code?" --dir .
+
+# 3. Change code; done only when the check passes
+uv run harness code "Make the failing test pass" --dir ~/code/project --check "pytest -q"
+```
+
+The answer is printed to standard output. A status line goes to standard error:
 
 ```
-harness explore  "Where is the retry logic?"            --dir ~/code/project
-harness research "What changed in HTTP/3 flow control?" --dir .
-harness code     "Make the failing test pass"           --dir ~/code/project --check "pytest -q"
+[done] 3 model calls, 4 tool calls, 86638 tokens, 0 compactions. Run folder: .../.harness/runs/20261205-150504-explore
 ```
+
+The exit code is 0 for `done`, 1 for any other end (`check_failed`, `turn_limit`, `token_limit`, `stuck`,
+`model_error`) and 2 for a wrong call.
+
+## Options
+
+| Option | Modes | Meaning |
+|---|---|---|
+| `--dir PATH` | all | the workspace; default is the current folder |
+| `--model NAME` | all | `claude` (the Claude Code default), a model id, or `fake:script.json` for an offline run |
+| `--max-turns N` | all | model calls before the run stops; default 50 |
+| `--max-tokens N` | all | tokens for the whole run, sub-agents included; default 3,000,000 |
+| `--out DIR` | research | where the report goes |
+| `--check CMD` | code | a command that must exit with 0 |
+| `--net` | code | let shell commands use the network |
+| `--unsafe-shell` | code | run shell commands without a sandbox |
+| `--allow-api-key` | all | run although `ANTHROPIC_API_KEY` is set (calls are then billed to that key) |
+
+`harness resume RUN_DIR` continues a run that was interrupted or hit a limit.
+
+## What the agent can and cannot do
+
+- **explore:** read, list and search files inside the workspace. No tool that changes anything exists in this mode.
+- **research:** the same, plus web search and fetch, and writing inside its report folder. No shell.
+- **code:** the same as explore, plus edit and write inside the workspace and a shell. The shell runs in the
+  operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): it cannot write outside the workspace, has no
+  network unless you pass `--net`, and does not get environment variables that look like secrets.
+- In every mode `.git/` and `.harness/` are never written by a tool, and sub-agents can only read.
+
+Limits you should know: the shell can still *read* most of your home folder (well-known secret locations are
+blocked, others are not); nothing asks for your approval during a run; and web pages are untrusted input that a
+model can be misled by. See [docs/design.md](docs/design.md#what-the-agent-may-do).
+
+## Use it from Python
+
+```python
+from agent_harness import Agent, Config
+from agent_harness.claude_sdk import ClaudeSDKModel
+
+agent = Agent(ClaudeSDKModel(), "path/to/project", Config(mode="code", check="pytest -q"))
+result = agent.run("Make the failing test pass")
+print(result.status, result.answer, result.usage.tokens, result.run_dir)
+```
+
+Any object with `complete(system, messages, tools) -> Reply` is a model. `FakeModel` answers from a script; the
+tests use it, so they need no model and no network.
+
+## Develop
+
+```sh
+uv sync --extra claude
+uv run pytest -q          # the tests; no model, no internet
+uv run ruff check . && uv run mypy src tests
+```
+
+## Status
+
+Version 0.1: the main flow of each mode works and is tested. It is not a rival of the harnesses in the survey;
+the list of what is not built is at the end of [docs/design.md](docs/design.md#not-built).

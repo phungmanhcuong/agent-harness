@@ -1,0 +1,170 @@
+# Design
+
+This page says what the harness does, why, and which surveyed harness each choice follows or departs from.
+The survey is in [survey.md](survey.md).
+
+## What a harness is
+
+A model can only produce text. A harness is the program around it that turns text into work: it shows the model
+which tools exist, runs the tool calls the model asks for, feeds the results back, keeps the conversation inside
+the model's window, decides what the model is allowed to do, and decides when the work is finished.
+
+This harness is small on purpose (about 1,200 statements) and has no dependency besides the model client. It has
+three modes, because the three uses need different rules:
+
+| Mode | The task | May change | Done when |
+|---|---|---|---|
+| `explore` | answer a question about a code base | nothing | every `path:line` in the answer exists |
+| `research` | answer a question from web sources | only its report folder | every URL in the report was fetched in this run |
+| `code` | change code | only the workspace, inside a sandbox | the check command exits with 0 |
+
+## The loop
+
+```
+task ──► ask the model ──► tool calls? ──yes──► run them ──► results ──┐
+              ▲                 │ no                                   │
+              │                 ▼                                      │
+              │            end check ──fails──► findings as a message  │
+              │                 │ passes                               │
+              └─────────────────┼──────────────────────────────────────┘
+                                ▼
+                              done
+```
+
+- **A reply without a tool call is the final answer.** 6 of the 10 surveyed coding harnesses end a run this way.
+  A separate "finish" tool (cline's option, gemini-cli's sub-agents) adds a call without adding information.
+- **The harness, not the model, decides that the run is done.** This is the main departure from the survey.
+  Every surveyed harness stops when the model stops. Here the final answer goes through the mode's end check,
+  and a failed check goes back to the model as a message with the findings, up to 3 times (`check_rounds`). After
+  that the run ends with the status `check_failed`, never `done`.
+- **Other ways a run ends:** the turn limit (50), the token limit for the whole run including sub-agents
+  (3,000,000), a model call that fails 3 times, and the same tool calls with the same arguments 5 turns in a row
+  (`stuck`; from the third repeat the model is told). mini-swe-agent has no turn limit by default and codex and
+  pi have none in the code read; a limit costs nothing and stops a run that will not end by itself.
+- **Messages during a run.** `Agent.steer(text)` queues a user message; it is read before the next model call,
+  and an answer given while a message waits does not end the run. pi and codex have the same queue.
+- **Tool errors are results.** A tool that fails returns `ERROR: reason` to the model; the run goes on. Unknown
+  tools, missing or unknown arguments and wrong types are errors of the same kind.
+- **Calls of one turn run together when all of them only read** (read, list, search, web, sub-agents), on up to
+  4 threads. A turn that contains an edit, a write or a shell command runs in the order given. codex and
+  gemini-cli make the same split.
+
+## The model
+
+The model is one small interface: `complete(system, messages, tools) -> Reply(text, tool_calls)`.
+
+- `FakeModel` answers from a script. All tests use it, so they cost nothing and give the same result every time.
+- `ClaudeSDKModel` calls Claude through the Claude Agent SDK, which uses the Claude Code login. The SDK is a
+  complete agent of its own; here it is used as a plain model call: its built-in tools are off, no settings or
+  project files are loaded, and it answers once. Tool calls come back as structured output
+  (`{text, tool_calls: [{name, args}]}`); in a test call this gave one clean turn with two tool calls in 7
+  seconds. The conversation is sent as a JSON list on every call, so text inside a tool result cannot pose as a
+  turn of the conversation.
+- **Cost of this choice:** the whole conversation is sent again on every call and nothing is streamed. A client
+  for the Messages API with native tool calls and prompt caching would be cheaper for long runs; it fits behind
+  the same interface and is not built.
+- **A guard:** if `ANTHROPIC_API_KEY` is set, the Claude CLI bills that key instead of the login, so the model
+  refuses to start unless `--allow-api-key` is given.
+
+## Tools
+
+| Tool | Kind | Notes |
+|---|---|---|
+| `read` | read | line numbers; 2,000 lines per call, then `offset` |
+| `list` | read | a folder, or a glob |
+| `search` | read | Python regular expression over file contents; 200 matches |
+| `edit` | write | exact text, must match once; the file must have been read in this run and not changed since |
+| `write` | write | new file, or a file read in this run |
+| `shell` | shell | `code` mode only; sandboxed; 120 s default, 600 s at most; output cut at 30,000 characters |
+| `web_search` | web | `research` mode only; 10 results |
+| `web_fetch` | web | `research` mode only; page as text, 20,000 characters per call |
+| `spawn` | spawn | a sub-agent |
+
+- **Edit is exact text replacement**, as in 6 surveyed harnesses. A patch format (codex) needs a parser and a
+  model trained on it. There is no looser matching (gemini-cli, opencode, pi, aider have it): an edit that almost
+  matches is a sign that the model's picture of the file is wrong, and the error tells it to read again.
+- **Read before change.** `edit` and `write` refuse a file that was not read in this run, or that changed on
+  disk since. This stops the model from overwriting a file from memory.
+- **Search is plain Python**, not ripgrep, so there is nothing to install. It is slower on large trees.
+
+## What the agent may do
+
+Rules are enforced in code at three levels. None of them depends on the model obeying its prompt.
+
+1. **Tools per mode.** A mode's tool table is the list the model is shown and also the list the dispatcher
+   accepts: a call to a tool that the mode does not have is refused even if the model invents it.
+2. **Paths.** Every path goes through `os.path.realpath` before it is compared with the allowed folders, so `..`
+   and symbolic links cannot leave them. Reads are limited to the workspace; writes to the mode's write folders
+   (`explore`: none; `research`: the report folder; `code`: the workspace). `.git/` and `.harness/` are never
+   written by a tool: a hook written into `.git/hooks` would run outside every rule.
+3. **The shell runs in the operating system's sandbox**: `sandbox-exec` on macOS, `bwrap` on Linux, the same two
+   mechanisms codex and gemini-cli use. Writes are possible only in the workspace and a private temp folder, the
+   network is off unless the run is started with `--net`, and environment variables whose names look like
+   secrets (`*KEY*`, `*TOKEN*`, `AWS_*`, `GH_*` and others) are not passed on. Without a working sandbox the
+   shell tool refuses to run; `--unsafe-shell` turns that off on purpose. 8 of the 10 surveyed coding harnesses
+   have no sandbox on the host and rely on asking the user or on matching the command text.
+
+**Known limits of these rules.**
+- Reading is wider than writing in the shell: a command can read most of the home folder. A list of well-known
+  secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude` and others) is blocked; a secret stored
+  elsewhere is not.
+- There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
+- `web_fetch` refuses private and local addresses, also after a redirect. The check resolves the host name once
+  and the fetch resolves it again, so a DNS answer that changes in between could get past it.
+- With `--net`, a command in `code` mode can send workspace content anywhere.
+
+## Keeping the conversation inside the window
+
+- **Large tool results go to a file.** A result over 20,000 characters is saved under the run folder and
+  replaced by its first and last 2,000 characters and the file's path; the model can `read` or `search` the
+  file. 6 surveyed harnesses do this; cutting the middle away for good (codex, mini-swe-agent) loses the part
+  the model may need next.
+- **Compaction at 80% of the window.** The older part of the conversation is replaced by a summary written by
+  the model. Kept word for word: the task, every later user message (steering and check findings are
+  instructions, and a summary could soften them) and the newest part, about a quarter of the window. The cut
+  never falls between a tool call and its results. The surveyed thresholds run from 50% (gemini-cli) to 90%
+  (codex, cline); 80% is goose's value.
+- **Token counts are estimates** (4 characters per token) when the model reports none.
+
+## Sub-agents
+
+`spawn(task)` runs a child agent with a fresh conversation that holds only the task text; only its final answer
+returns to the parent. This is the common design (8 of 16). The reason is context: a search that reads 30 files
+to find 3 facts costs the parent the 3 facts, not the 30 files.
+
+- A child can read, search and (in `research`) use the web. It cannot write, run commands or start children.
+- Several `spawn` calls in one reply run at the same time, on up to 4 threads.
+- A child's tokens count toward the run's token limit. A child has its own turn limit (20).
+- A child that stops early returns what it has, marked as such.
+- Pages a child fetched count as fetched for the parent's report.
+
+## The end checks
+
+| Mode | Check | What it does not check |
+|---|---|---|
+| `explore` | The answer has at least one `path:line`, and each one points at a line that exists in a file inside the workspace. | That the line says what the answer claims. |
+| `research` | `report.md` exists in the report folder, cites at least one URL, and every URL in it was fetched successfully in this run (by the agent or a sub-agent). | That the page supports the claim next to it. |
+| `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. |
+
+These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the
+citation from memory and the "all tests pass" that was never run. None of the 5 surveyed research harnesses
+checks a citation in code. They are not proof of a correct answer.
+
+## The record of a run, and resuming
+
+Every run has a folder, `<workspace>/.harness/runs/<time>-<mode>/`, with `transcript.jsonl` (one JSON object per
+line, written as things happen: the start, every message, each compaction with the full conversation after it,
+events, the end), one `sub-N.jsonl` per sub-agent and `outputs/` for large tool results. codex, gemini-cli and
+pi use the same kind of file.
+
+`harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. A tool call that was cut
+off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
+result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
+changed. Fetched pages are remembered.
+
+## Not built
+
+Approval prompts; streaming; a terminal interface; native tool calling and prompt caching; other model
+providers; MCP; a plan or to-do tool; background commands; images; Windows (no sandbox there, so no shell);
+a search provider with an API (the built-in search reads a public HTML results page and will break when that
+page changes).
