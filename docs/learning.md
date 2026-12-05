@@ -30,14 +30,20 @@ Only after something the harness saw in this run, and only if the run ended `don
 
 | What happened | What the writer gets |
 |---|---|
-| The end check failed, then passed | the check's complaint, and the change that fixed it |
+| The end check failed, then passed | the check's complaint, and the change made after it |
+| The agent ran the check itself (the `check` tool, or the check command in the shell), it failed, and a later edit fixed it | the same |
 | You sent a correction while it worked | your words only (not the model's answer) |
+
+The second row matters most in practice: a good agent tests its own work before it answers, so the end check itself
+rarely fails (the learning test found this; see below).
 
 No lesson is written when:
 
 - the run ended `stuck`, at a limit, or was stopped: nothing was confirmed;
 - the fix changed a test file: a lesson could teach the agent to weaken tests;
 - in code mode, the snapshots were off: then nobody knows whether the fix changed a test;
+- no file was edited after the check failed: the check may simply be flaky;
+- the "failure" was an empty reply, or a check that never ran (refused, paused);
 - the writer answers `NONE`, or its lesson fails the filter below.
 
 One extra model call writes each lesson, at most 3 per run. The same lesson twice is kept once, with a count.
@@ -45,7 +51,7 @@ One extra model call writes each lesson, at most 3 per run. The same lesson twic
 ## What a lesson looks like
 
 ```json
-{"id": "L3", "mode": "code", "status": "new", "trust": "outside", "kind": "check_then_fixed",
+{"id": "L3", "mode": "code", "status": "approved", "trust": "outside", "kind": "check_then_fixed",
  "text": "Money amounts are whole cents (int): $4.99 is 499.",
  "evidence": {"run": "20261205-214512-code", "task": "Add shipping_fee ...",
               "problem": "test_small_order: 4.99 != 499", "fix": "- return 4.99\n+ return 499"},
@@ -95,8 +101,9 @@ same filter. Evidence from check output never reaches the prompt. You see `📚 
 
 - **Counts.** Each lesson counts the runs that used it, and how many of those ended done or failed. A run counts once,
   with its last result; a run stopped by you does not count.
-- **Doubtful.** A lesson becomes `doubtful` (and is no longer used) when the last 3 runs that used it all failed, or
-  when its runs fail clearly more often (34 points or more) than runs of the same mode without it.
+- **Doubtful.** Once at least 3 runs have used a lesson, it becomes `doubtful` (and is no longer used) when the last
+  3 runs that used it all failed, or when the runs that used it failed 34 percentage points more often than runs of
+  the same mode without it (and at least 2 of them failed). Approving it again starts its own count afresh.
 - **Review.** When a lesson is retired or becomes doubtful, every lesson written in a run that used it goes to
   `review`, all the way down, because it may have copied the mistake.
 - **Deleting** removes the text and evidence but keeps the id, so a later lesson never inherits its counts.

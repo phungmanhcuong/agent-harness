@@ -49,6 +49,11 @@ uv sync --extra claude
 You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). To use a real model you also need Claude Code,
 installed and logged in. The example below needs neither a login nor the internet.
 
+- Run it as `uv run harness ...` from this folder, or put a `harness` command on your path with
+  `uv tool install ".[claude]"` (the docs write plain `harness`).
+- `code` mode runs shell commands in the operating system's sandbox: macOS has one built in; on Linux install
+  `bwrap` (package `bubblewrap`). Windows has none, so `code` mode's shell does not run there.
+
 ## A 30-second example
 
 `examples/quickstart` is a tiny shop with one bug. Its `script.json` plays the model, so you can watch the harness
@@ -98,7 +103,8 @@ In a terminal, the agent's steps appear as it works, and in `code` mode it asks 
    y yes · n no (or: n <your reason>) · a yes to all edits in this run
 ```
 
-- Type any line and press Enter: the agent reads it before its next step.
+- Type any line and press Enter: the agent reads it before its next step. While a question is open, a line that is
+  an answer (`y`, `n`, `n` with a reason, `a`, `s`) answers it instead.
 - Ctrl-C pauses (Enter continues), `/stop` stops, and a stopped run can be resumed.
 - `--web` also opens a page on this computer with the same steps and buttons; `--yes` asks nothing.
 - At the end: what changed, how to undo it, and any lesson it learned.
@@ -141,7 +147,8 @@ with the harness each choice was taken from: [design](docs/design.md).
   files unless you pass `--read-workspace`, because a web page can carry instructions.
 - **code:** read and edit files in the project and run shell commands in the sandbox. Commands cannot write outside
   the project, have no network unless you pass `--net`, and get no environment variables that look like secrets.
-- In every mode, `.git/` and the harness's own `.harness/` folder are never written by a tool.
+- In every mode, `.git/` and the harness's own `.harness/` folder are never written by a tool; the sandbox also stops
+  shell commands from writing them (unless you pass `--unsafe-shell`).
 
 > [!WARNING]
 > A shell command can still *read* most of your home folder (well-known secret locations such as `~/.ssh` are
