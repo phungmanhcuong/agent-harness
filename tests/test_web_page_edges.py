@@ -146,3 +146,21 @@ def test_the_page_script_keeps_cards_and_state_to_the_main_agent(live: WebPage) 
     body = _get(live, "/")[2].decode()
     assert "if (!ok && openApproval === card) busy(" in body          # a late failure does not unlock a newer card
     assert "if (row.label) return;" in body                          # a sub-agent's rows are lines only, never page state
+
+
+# -- review round 5 -------------------------------------------------------------------------------------
+
+
+def test_a_page_that_sends_an_extra_byte_and_closes_frees_its_place(live: WebPage) -> None:
+    s = socket.create_connection(("127.0.0.1", live.port), timeout=2)
+    s.sendall(f"GET /events HTTP/1.1\r\nHost: 127.0.0.1:{live.port}\r\nX-Harness-Key: {live.key}\r\n\r\n".encode())
+    s.recv(4096)
+    assert wait_for(lambda: live.streams == 1)
+    s.sendall(b"X")                                   # after the reply began: the server never reads it
+    s.close()
+    assert wait_for(lambda: live.streams == 0), f"{live.streams} streams still counted"
+
+
+def test_a_broken_request_line_gets_a_proper_reply_that_echoes_nothing(live: WebPage) -> None:
+    out = raw(live, b"<script>x</script>\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 400") and b"<script>" not in out
