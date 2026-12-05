@@ -17,7 +17,10 @@ import hmac
 import io
 import json
 import secrets
+import select
+import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,7 @@ from .terminal import TerminalView, follow
 
 MAX_BODY = 64_000
 MAX_STREAMS = 8
+MAX_CONNECTIONS = 32      # connections served at once; more are closed at once, so slow senders cannot use up threads
 ANSWERS = ("yes", "no", "all", "same")
 STATE_FIELDS = ("type", "name", "status", "id", "kind", "shown", "items", "question", "answer", "reason", "task", "mode")
 
@@ -53,6 +57,33 @@ def event_for(label: str, row: dict[str, Any], view: TerminalView, lines: list[t
     return {"lines": [[visible(text), style] for text, style in shown], "row": _clean(state)}
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler]) -> None:
+        super().__init__(address, handler)
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)   # too many at once: this one is closed now
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        return   # never print a traceback into the person's terminal
+
+
 class WebPage:
     def __init__(self, run_dir: Path) -> None:
         self.run_dir = Path(run_dir)
@@ -66,8 +97,7 @@ class WebPage:
         class Handler(_Handler):
             web = page
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
+        self.server = _Server(("127.0.0.1", 0), Handler)
         self.port = int(self.server.server_address[1])
         self.address = f"http://127.0.0.1:{self.port}/#key={self.key}"
         self._thread: threading.Thread | None = None
@@ -78,7 +108,8 @@ class WebPage:
 
     def stop(self) -> None:
         self.closing.set()   # event streams see this and end
-        self.server.shutdown()
+        if self._thread is not None:   # shutdown() waits for serve_forever, which only runs after start()
+            self.server.shutdown()
         self.server.server_close()
         if self._thread is not None:
             self._thread.join(5)
@@ -86,7 +117,7 @@ class WebPage:
 
 class _Handler(BaseHTTPRequestHandler):
     web: WebPage
-    timeout = 30                      # seconds to send a request; a slow sender cannot hold a thread for ever
+    timeout = 30   # seconds for each read; a slow sender can still hold a thread, but at most MAX_CONNECTIONS of them
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -99,7 +130,9 @@ class _Handler(BaseHTTPRequestHandler):
         return len(hosts) == 1 and hosts[0] == f"127.0.0.1:{self.web.port}"
 
     def _key_ok(self) -> bool:
-        return hmac.compare_digest(self.headers.get("X-Harness-Key", ""), self.web.key)
+        # As bytes: compare_digest refuses a str with non-ASCII characters, and a header can hold any byte.
+        got = self.headers.get("X-Harness-Key", "").encode("utf-8", "surrogateescape")
+        return hmac.compare_digest(got, self.web.key.encode("ascii"))
 
     def _same_origin_ok(self) -> bool:
         site = self.headers.get("Sec-Fetch-Site")
@@ -165,7 +198,21 @@ class _Handler(BaseHTTPRequestHandler):
                 except OSError:
                     broken.set()
 
-            follow(self.web.run_dir, send, poll=0.2, stop=lambda: self.web.closing.is_set() or broken.is_set())
+            sock, checked = self.connection, [0.0]
+
+            def gone() -> bool:
+                """The page was closed or reloaded: noticed even while nothing new happens in the run."""
+                now = time.monotonic()
+                if now - checked[0] < 0.5:
+                    return False
+                checked[0] = now
+                try:
+                    readable, _, _ = select.select([sock], [], [], 0)
+                    return bool(readable) and sock.recv(1, socket.MSG_PEEK) == b""
+                except OSError:
+                    return True
+
+            follow(self.web.run_dir, send, poll=0.2, stop=lambda: self.web.closing.is_set() or broken.is_set() or gone())
         finally:
             with self.web._lock:
                 self.web.streams -= 1
@@ -177,9 +224,13 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(403, b"not allowed")
         if not str(self.headers.get("Content-Type", "")).startswith("application/json"):
             return self._send(415, b"send JSON")
+        if self.headers.get("Transfer-Encoding"):
+            return self._send(400, b"send a Content-Length")
         try:
             size = int(self.headers.get("Content-Length", "0"))
         except ValueError:
+            return self._send(400, b"bad length")
+        if size < 0:
             return self._send(400, b"bad length")
         if size > MAX_BODY:
             return self._send(413, b"too large")
@@ -268,8 +319,12 @@ function line(t, style) {
 function sent(t) { text($("sent"), t); setTimeout(() => { if ($("sent").textContent === t) text($("sent"), ""); }, 6000); }
 function busy(ids, on) { for (const id of ids) $(id).disabled = on; }
 async function post(path, body) {
-  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Harness-Key": key}, body: JSON.stringify(body || {})});
-  if (!r.ok) line("Could not send (" + r.status + ").", "red");
+  try {
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Harness-Key": key}, body: JSON.stringify(body || {})});
+    if (r.ok) return true;
+    line("Could not send (" + r.status + "). Try again.", "red");
+  } catch (e) { line("Could not send: the harness is not reachable. Try again.", "red"); }
+  return false;
 }
 function setStatus(s) { text($("status"), s); }
 function handle(ev) {
@@ -281,7 +336,10 @@ function handle(ev) {
     for (const item of row.items) { const d = document.createElement("div"); d.textContent = (marks[item.status] || "○") + " " + item.text; box.appendChild(d); }
   }
   if (row.name === "approval_needed") {
-    openApproval = row; busy(["yes", "no", "always"], false); $("approval").classList.remove("hidden"); text($("approval-shown"), row.shown);
+    openApproval = row; $("reason").value = ""; busy(["yes", "no", "always"], true);
+    // A new card cannot be approved by a click that was meant for the card before it.
+    setTimeout(() => { if (openApproval === row) busy(["yes", "no", "always"], false); }, 800);
+    $("approval").classList.remove("hidden"); text($("approval-shown"), row.shown);
     text($("approval-title"), {edit: "The agent wants to make this edit", write: "The agent wants to write this file", command: "The agent wants to run this command"}[row.kind] || "The agent wants to act");
     text($("always"), row.kind === "command" ? "Yes, and don't ask again for this command" : "Yes to all edits in this run");
   }
@@ -305,20 +363,34 @@ async function listen() {
   for (;;) {
     const {value, done} = await reader.read(); if (done) break;
     buf += dec.decode(value, {stream: true}); let i;
-    while ((i = buf.indexOf("\\n")) >= 0) { const one = buf.slice(0, i); buf = buf.slice(i + 1); if (one) handle(JSON.parse(one)); }
+    while ((i = buf.indexOf("\\n")) >= 0) {
+      const one = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (one) { try { handle(JSON.parse(one)); } catch (e) { console.error("harness: could not show a row", e); } }
+    }
   }
 }
-function answer(choice) {
+async function answer(choice) {
   if (!openApproval) return;
   // One answer per question (disabled = true: no double sends); the card closes when the agent has the answer.
-  for (const id of ["yes", "no", "always"]) $(id).disabled = true;
-  post("/answer", {id: openApproval.id, answer: choice, reason: choice === "no" ? $("reason").value : ""});
+  const ids = ["yes", "no", "always"];
+  for (const id of ids) $(id).disabled = true;
+  const ok = await post("/answer", {id: openApproval.id, answer: choice, reason: choice === "no" ? $("reason").value : ""});
+  if (!ok) busy(ids, false);
 }
 $("yes").onclick = () => answer("yes");
 $("no").onclick = () => answer("no");
 $("always").onclick = () => answer(openApproval && openApproval.kind === "command" ? "same" : "all");
-$("send-answer").onclick = () => { if (openQuestion && $("answer").value.trim()) { $("send-answer").disabled = true; post("/answer", {id: openQuestion.id, answer: $("answer").value}); $("answer").value = ""; } };
-$("send").onclick = () => { const m = $("message").value.trim(); if (m) { post("/message", {text: m}); $("message").value = ""; sent("Sent. The agent reads it before its next step."); } };
+$("send-answer").onclick = async () => {
+  if (!(openQuestion && $("answer").value.trim())) return;
+  $("send-answer").disabled = true;
+  const ok = await post("/answer", {id: openQuestion.id, answer: $("answer").value});
+  if (ok) $("answer").value = ""; else busy(["send-answer"], false);
+};
+$("send").onclick = async () => {
+  const m = $("message").value.trim(); if (!m) return;
+  const ok = await post("/message", {text: m});
+  if (ok) { $("message").value = ""; sent("Sent. The agent reads it before its next step."); }
+};
 $("pause").onclick = () => post("/pause"); $("resume").onclick = () => post("/resume"); $("stop").onclick = () => post("/stop");
 listen();
 </script></body></html>

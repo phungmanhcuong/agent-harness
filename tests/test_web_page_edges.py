@@ -1,0 +1,121 @@
+"""Edge cases of the local web page, found in review round 3."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from agent_harness.ui.web import MAX_CONNECTIONS, WebPage
+
+
+@pytest.fixture
+def live(tmp_path: Path) -> Iterator[WebPage]:
+    """A page for a run that has started and not ended, so event streams stay open."""
+    run_dir = tmp_path / ".harness" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "transcript.jsonl").write_text(json.dumps({"type": "start", "mode": "code", "task": "t", "config": {}}) + "\n")
+    web = WebPage(run_dir)
+    web.start()
+    yield web
+    web.stop()
+
+
+def raw(web: WebPage, data: bytes, wait: float = 2.0) -> bytes:
+    s = socket.create_connection(("127.0.0.1", web.port), timeout=wait)
+    s.sendall(data)
+    chunks = []
+    try:
+        while True:
+            c = s.recv(65536)
+            if not c:
+                break
+            chunks.append(c)
+    except TimeoutError:
+        pass
+    s.close()
+    return b"".join(chunks)
+
+
+def wait_for(check: object, seconds: float = 3.0) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():  # type: ignore[operator]
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_negative_body_length_is_refused(live: WebPage) -> None:
+    head = (f"POST /message HTTP/1.1\r\nHost: 127.0.0.1:{live.port}\r\nX-Harness-Key: {live.key}\r\n"
+            f"Origin: http://127.0.0.1:{live.port}\r\nContent-Type: application/json\r\nContent-Length: -1\r\n\r\n").encode()
+    assert raw(live, head + b'{"text": "hi"}').startswith(b"HTTP/1.1 400")
+
+
+def test_a_closed_page_frees_its_place_without_waiting_for_an_event(live: WebPage) -> None:
+    socks = []
+    for _ in range(3):
+        s = socket.create_connection(("127.0.0.1", live.port), timeout=2)
+        s.sendall(f"GET /events HTTP/1.1\r\nHost: 127.0.0.1:{live.port}\r\nX-Harness-Key: {live.key}\r\n\r\n".encode())
+        s.recv(4096)
+        socks.append(s)
+    assert wait_for(lambda: live.streams == 3)
+    for s in socks:
+        s.close()
+    assert wait_for(lambda: live.streams == 0), f"{live.streams} streams still counted"
+
+
+def test_only_so_many_connections_are_served_at_once(live: WebPage) -> None:
+    socks = [socket.create_connection(("127.0.0.1", live.port), timeout=2) for _ in range(MAX_CONNECTIONS + 8)]
+    time.sleep(0.5)
+    closed = 0
+    for s in socks:
+        s.settimeout(0.1)
+        try:
+            closed += s.recv(1) == b""
+        except TimeoutError:
+            pass
+        except OSError:
+            closed += 1
+        s.close()
+    assert closed >= 8
+    status, _, _ = _get(live, "/")                     # once they are gone, the page works again
+    assert status == 200
+
+
+def _get(web: WebPage, path: str) -> tuple[int, dict[str, str], bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", web.port, timeout=5)
+    conn.request("GET", path, headers={"Host": f"127.0.0.1:{web.port}"})
+    r = conn.getresponse()
+    out = (r.status, dict(r.getheaders()), r.read())
+    conn.close()
+    return out
+
+
+def test_stop_before_start_returns(tmp_path: Path) -> None:
+    web = WebPage(tmp_path)
+    t = threading.Thread(target=web.stop, daemon=True)
+    t.start()
+    t.join(2)
+    assert not t.is_alive()
+
+
+def test_a_strange_key_header_is_refused_without_a_traceback(live: WebPage, capfd: pytest.CaptureFixture[str]) -> None:
+    out = raw(live, f"GET /events HTTP/1.1\r\nHost: 127.0.0.1:{live.port}\r\n".encode() + b"X-Harness-Key: \xff\xfe\r\n\r\n")
+    assert out.startswith(b"HTTP/1.1 403")
+    assert "Traceback" not in capfd.readouterr().err
+
+
+def test_the_page_script_handles_failures_and_new_cards_safely(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert '$("reason").value = ""' in body                                      # a reason is for one approval only
+    assert "if (!ok) busy(" in body                                              # a failed send gives the buttons back
+    assert "try { handle(JSON.parse(one)); } catch" in body                      # one bad row does not stop the page
+    assert "setTimeout(() => { if (openApproval === row) busy(" in body and "800" in body   # a new card waits before it can be approved
+    assert "if (ok) { $(\"message\").value = \"\"; sent(" in body                # the message stays in the box if sending failed
