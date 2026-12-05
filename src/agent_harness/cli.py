@@ -131,6 +131,8 @@ def report(result: Result, config: Config) -> None:
         if result.changes is not None:
             print(f"  Changed: {describe(result.changes)}", file=err)
             paths = [c["path"] for c in result.changes]
+            if result.repositories:
+                print(f"  Not tracked: {', '.join(result.repositories)} (a separate repository inside the project)", file=err)
             uncovered = sorted(set(result.changed) - set(paths))
             if uncovered:
                 print(f"  Also changed, not covered by undo: {', '.join(uncovered)} (git ignores them, or they are inside another "

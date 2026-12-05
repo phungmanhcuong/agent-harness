@@ -72,7 +72,7 @@ the turn count starts again.
 
 ### Options of `undo`
 
-A code run takes snapshots of the project (in a hidden git repository in `.harness/shadow.git`) before it starts
+A code run takes snapshots of the project (in a hidden git repository kept outside the project, under `~/.local/share/agent-harness/snapshots/`) before it starts
 and after every step that could change files, so undo also covers changes made by shell commands. It needs git.
 
 | Option | Default | Meaning |

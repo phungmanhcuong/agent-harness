@@ -77,6 +77,7 @@ class Loaded:
     lessons_used: list[str] = field(default_factory=list)
     check_failures: list[str] = field(default_factory=list)        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
+    checkpoints_stopped: str = ""   # why snapshots stopped after the first one, if they did: later changes are not known
     undone: bool = False
 
 
@@ -146,6 +147,8 @@ def load(path: Path) -> Loaded:
                 out.end = row
             if kind == "event" and row.get("name") == "checkpoint" and isinstance(row.get("commit"), str):
                 out.checkpoints.append(row["commit"])
+            if kind == "event" and row.get("name") == "checkpoints_off" and out.checkpoints:
+                out.checkpoints_stopped = str(row.get("reason", "")) or "unknown reason"
             if kind == "event" and row.get("name") == "undone":
                 out.undone = True
             if kind == "event" and row.get("name") == "question" and re.fullmatch(r"q\d{1,9}", str(row.get("id", ""))):

@@ -40,7 +40,8 @@ def preview(ctx: Context, kind: str, args: dict[str, Any]) -> str:
     path = str(args.get("path", ""))
     try:
         full = ctx.workspace.writable(path)
-        old = full.read_text(encoding="utf-8", errors="replace") if full.is_file() else None
+        # Read as the edit tool reads: bytes, no newline translation (read_text would turn \r\n into \n).
+        old = full.read_bytes().decode("utf-8", errors="replace") if full.is_file() else None
     except (Denied, OSError):
         old = None
     if kind == "edit":

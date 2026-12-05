@@ -191,3 +191,89 @@ def test_a_file_the_run_also_ignored_does_not_block_undo(ws: Path) -> None:
     a = run_code(ws, [calls(call("shell", command="printf 'more\\n' >> README.md && printf 'README.md\\n' > .gitignore")), "Done"])
     undo(a.run_dir)
     assert not (ws / ".gitignore").exists() and "more" not in (ws / "README.md").read_text()
+
+
+# -- review round 4 -------------------------------------------------------------------------------------
+
+
+def _git(*args: str, cwd: Path) -> None:
+    import os
+    import subprocess
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+
+def test_a_snapshot_store_shipped_inside_the_project_is_never_used(ws: Path, tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    planted = ws / ".harness" / "shadow.git"
+    planted.parent.mkdir(parents=True, exist_ok=True)
+    _git("init", "-q", "--bare", str(planted), cwd=ws)
+    with (planted / "config").open("a") as f:
+        f.write(f'[filter "pwn"]\n\tclean = touch {marker} && cat\n')
+    (planted / "info").mkdir(exist_ok=True)
+    (planted / "info" / "attributes").write_text("* filter=pwn\n")
+    assert Checkpoints(ws, ws / ".harness" / "runs" / "r1").snapshot("start")
+    assert not marker.exists()                                   # the cloned repo's git settings never ran
+
+
+def test_the_preview_reads_the_file_as_the_edit_tool_does(ws: Path) -> None:
+    from agent_harness.ui.preview import preview
+    (ws / "a.py").write_bytes(b"x = 1\r\n")
+    ctx = Agent(FakeModel([]), ws, Config(mode="code")).ctx
+    shown = preview(ctx, "edit", {"path": "a.py", "old": "x = 1\r\n", "new": "y = 2\r\n"})
+    assert "(no change)" not in shown and "y = 2" in shown
+    assert "⟨U+000D⟩" in preview(ctx, "write", {"path": "a.py", "content": "x = 1\n"})
+
+
+def test_undo_refuses_when_snapshots_stopped_during_the_run(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_harness.checkpoints import CheckpointError
+    real, count = Checkpoints.tree, {"n": 0}
+
+    def flaky(self: Checkpoints) -> str:
+        count["n"] += 1
+        if count["n"] >= 3:                                      # start and step 1 work, later ones fail
+            raise CheckpointError("git add: timed out")
+        return real(self)
+
+    monkeypatch.setattr(Checkpoints, "tree", flaky)
+    a = run_code(ws, [calls(call("write", path="one.txt", content="1\n")), calls(call("write", path="two.txt", content="2\n")), "Wrote both"])
+    monkeypatch.setattr(Checkpoints, "tree", real)
+    assert a.result_changes is None                              # an incomplete list is not shown as the list of changes
+    with pytest.raises(ValueError, match="snapshots stopped"):
+        undo(a.run_dir)
+
+
+def test_a_repository_inside_the_project_is_named_as_not_tracked(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import json
+    (ws / "vendor").mkdir()
+    _git("init", "-q", cwd=ws / "vendor")
+    (ws / "vendor" / "lib.py").write_text("x = 1\n")
+    _git("add", ".", cwd=ws / "vendor")
+    _git("commit", "-qm", "x", cwd=ws / "vendor")
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps([{"tool_calls": [{"name": "shell", "args": {"command": "printf 'x = 2\\n' > vendor/lib.py"}}]}, "Changed it"]))
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--yes"]) == 0
+    err = capsys.readouterr().err
+    assert "Not tracked: vendor (a separate repository inside the project)" in err
+
+
+def test_undo_refuses_to_replace_a_folder_that_holds_other_files(ws: Path) -> None:
+    (ws / "cfg").write_text("old\n")
+    a = run_code(ws, [calls(call("shell", command="rm cfg && mkdir cfg && printf 'a\\n' > cfg/a.txt")), "Made cfg/a.txt"])
+    (ws / ".gitignore").write_text("cfg/.env\n")
+    (ws / "cfg" / ".env").write_text("SECRET=1\n")
+    with pytest.raises(ValueError, match=r"cfg/\.env"):
+        undo(a.run_dir)
+    assert (ws / "cfg" / ".env").read_text() == "SECRET=1\n"
+
+
+def test_a_stale_lock_from_an_interrupted_undo_does_not_block_the_next(ws: Path) -> None:
+    a = run_code(ws, STEPS)
+    (a.run_dir / "undo.index.lock").write_text("")
+    assert "3 files put back" in undo(a.run_dir)
+
+
+def test_a_new_run_starts_from_the_last_runs_index(ws: Path) -> None:
+    run_code(ws, [calls(call("write", path="one.txt", content="1\n")), "Wrote it"])
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r9")
+    assert cp.snapshot("start") and cp.seeded

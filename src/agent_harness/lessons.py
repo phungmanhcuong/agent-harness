@@ -76,10 +76,11 @@ def home() -> Path:
     return Path(base) / "agent-harness"
 
 
-def store_for(root: Path | str) -> LessonStore:
+def store_for(root: Path | str, base: Path | None = None) -> LessonStore:
+    """The lessons of the project at root, kept under base (default: home())."""
     real = os.path.realpath(root)
     name = hashlib.sha256(real.encode()).hexdigest()[:16]
-    return LessonStore(home() / "lessons" / f"{name}.jsonl", real)
+    return LessonStore((base or home()) / "lessons" / f"{name}.jsonl", real)
 
 
 def redact(text: str) -> str:

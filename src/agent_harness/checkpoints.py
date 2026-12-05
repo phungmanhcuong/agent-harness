@@ -1,20 +1,28 @@
 """Snapshots of the project during a code run, so a person can see every change and undo the run.
 
-A hidden git repository in `<workspace>/.harness/shadow.git` (the way Cline does it) records the project's files
-before the run and after every step that could change them. It sees changes made by shell commands too, not only
-by the edit and write tools. The agent cannot write into `.harness/`, so it cannot change the snapshots.
+A hidden git repository (the way Cline does it) records the project's files before the run and after every step
+that could change them. It sees changes made by shell commands too, not only by the edit and write tools.
 
-Your own git setup is not used: personal git settings are switched off for these commands, because a setting such
-as core.fsmonitor can make git start another program.
+The hidden repository is kept outside the project, in HARNESS_HOME (by default ~/.local/share/agent-harness), under
+snapshots/. It must not live in the project: a cloned project could ship one with git settings that run a program
+(a "clean" filter, for example), and git runs outside the sandbox. Your own git setup is not used either: personal
+and system git settings are switched off, because a setting such as core.fsmonitor can also start a program.
+
+Not covered, and said so: files that git ignores (.gitignore), and files inside another git repository in the
+project (a submodule or a vendored repository).
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
+
+from .lessons import home
 
 TIMEOUT = 60
 EXCLUDE = (".harness/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/")
@@ -22,31 +30,41 @@ SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "c
         "-c", "core.safecrlf=false", "-c", "gc.auto=0", "-c", "advice.addEmbeddedRepo=false",
         # The person's own ignore and attributes files (~/.config/git/...) are read even without a global config.
         "-c", f"core.excludesFile={os.devnull}", "-c", f"core.attributesFile={os.devnull}")
+REPOSITORY = "160000"   # git's mode for a folder that is another repository
 
 
 class CheckpointError(Exception):
     pass
 
 
+def store_dir(root: Path, base: Path | None = None) -> Path:
+    """Where the snapshots of the project at root are kept: outside the project, one folder per project path."""
+    key = hashlib.sha256(os.path.realpath(root).encode()).hexdigest()[:16]
+    return (base or home()) / "snapshots" / key
+
+
 class Checkpoints:
-    def __init__(self, root: Path, run_dir: Path, index_name: str = "shadow.index") -> None:
+    def __init__(self, root: Path, run_dir: Path, index_name: str = "shadow.index", base: Path | None = None) -> None:
         self.root = Path(root)
-        self.git_dir = self.root / ".harness" / "shadow.git"
+        store = store_dir(self.root, base)
+        self.git_dir = store / "repo.git"
+        self.seed = store / "last.index"     # the index of the last snapshot of any run: git need not read every file again
         self.index = Path(run_dir) / index_name
         self.ok = shutil.which("git") is not None
         self.reason = "" if self.ok else "git is not installed"
         self.start: str | None = None
         self.last: str | None = None
+        self.seeded = False
 
-    def _git(self, *args: str) -> str:
+    def _git(self, *args: str, data: bytes | None = None, index: Path | None = None) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update({"GIT_DIR": str(self.git_dir), "GIT_WORK_TREE": str(self.root), "GIT_INDEX_FILE": str(self.index),
+        env.update({"GIT_DIR": str(self.git_dir), "GIT_WORK_TREE": str(self.root), "GIT_INDEX_FILE": str(index or self.index),
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
                     "GIT_LITERAL_PATHSPECS": "1",   # a file named a[1].py is that file, not a pattern that also matches a1.py
                     "GIT_AUTHOR_NAME": "agent-harness", "GIT_AUTHOR_EMAIL": "harness@localhost",
                     "GIT_COMMITTER_NAME": "agent-harness", "GIT_COMMITTER_EMAIL": "harness@localhost"})
         try:
-            out = subprocess.run(["git", *SAFE, *args], cwd=self.root, env=env, capture_output=True, timeout=TIMEOUT, check=False)
+            out = subprocess.run(["git", *SAFE, *args], cwd=self.root, env=env, input=data, capture_output=True, timeout=TIMEOUT, check=False)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise CheckpointError(f"git {args[0]}: {e}") from e
         if out.returncode != 0:
@@ -61,12 +79,16 @@ class Checkpoints:
         (self.git_dir / "info").mkdir(parents=True, exist_ok=True)
         (self.git_dir / "info" / "exclude").write_text("\n".join(EXCLUDE) + "\n", encoding="utf-8")
 
-    def tree(self) -> str:
+    def tree(self, index: Path | None = None) -> str:
         """The project as it is now, stored, without making a snapshot of it."""
         self._init()
-        self.index.parent.mkdir(parents=True, exist_ok=True)
-        self._git("add", "-A", "--", ".")
-        return self._git("write-tree").strip()
+        target = index or self.index
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if index is None and not self.index.exists() and self.seed.exists():
+            shutil.copyfile(self.seed, self.index)
+            self.seeded = True
+        self._git("add", "-A", "--", ".", index=target)
+        return self._git("write-tree", index=target).strip()
 
     def snapshot(self, label: str) -> str | None:
         """Store the project as it is now. None (and snapshots stop for this run) if that is not possible."""
@@ -75,6 +97,7 @@ class Checkpoints:
         try:
             tree = self.tree()
             commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
+            shutil.copyfile(self.index, self.seed)
         except (CheckpointError, OSError) as e:
             self.ok, self.reason = False, str(e)
             return None
@@ -84,13 +107,19 @@ class Checkpoints:
         return commit
 
     def changes(self, a: str, b: str) -> list[dict[str, Any]]:
-        """What differs between two snapshots (or trees): path, status (added, modified, deleted), lines added and removed."""
-        # -z: names exactly as they are (no quoting of ", \ or control characters, no splitting at odd line breaks).
-        status = {}
-        parts = self._git("diff", "--no-renames", "--name-status", "-z", a, b).split("\0")
-        for code, path in zip(parts[0::2], parts[1::2], strict=False):
-            if code:
-                status[path] = {"A": "added", "D": "deleted"}.get(code[:1], "modified")
+        """What differs between two snapshots (or trees): path, status (added, modified, deleted, or repository for
+        another repository inside the project, whose files are not tracked), lines added and removed."""
+        # -z: names exactly as they are (no quoting of ", \\ or control characters, no splitting at odd line breaks).
+        status: dict[str, str] = {}
+        parts = self._git("diff", "--no-renames", "--raw", "-z", a, b).split("\0")
+        for meta, path in zip(parts[0::2], parts[1::2], strict=False):
+            if not meta:
+                continue
+            fields = meta.lstrip(":").split()
+            if REPOSITORY in fields[:2]:
+                status[path] = "repository"
+            else:
+                status[path] = {"A": "added", "D": "deleted"}.get(fields[-1][:1], "modified")
         out = []
         for record in self._git("diff", "--no-renames", "--numstat", "-z", a, b).split("\0"):
             if not record:
@@ -99,6 +128,15 @@ class Checkpoints:
             out.append({"path": path, "status": status.get(path, "modified"),
                         "added": None if added == "-" else int(added), "removed": None if removed == "-" else int(removed)})
         return sorted(out, key=lambda c: c["path"])
+
+    def repositories(self, tree: str) -> list[str]:
+        """Folders in this snapshot that are other git repositories: their files are not in the snapshots."""
+        out = []
+        for record in self._git("ls-tree", "-r", "-z", tree).split("\0"):
+            meta, _, path = record.partition("\t")
+            if meta.startswith(REPOSITORY + " "):
+                out.append(path)
+        return out
 
 
 def describe(changes: list[dict[str, Any]]) -> str:
@@ -110,6 +148,8 @@ def describe(changes: list[dict[str, Any]]) -> str:
             lines = "new" if c["added"] is None else f"new, +{c['added']}"
         elif c["status"] == "deleted":
             lines = "deleted"
+        elif c["status"] == "repository":
+            lines = "a separate repository: its files are not tracked"
         parts.append(f"{c['path']} ({lines})")
     return ", ".join(parts) or "nothing"
 
@@ -141,29 +181,50 @@ def undo(run_dir: Path, force: bool = False) -> str:
         raise ValueError("this run was already undone")
     if loaded.end is None and not force:
         raise ValueError("the run has not ended: stop it first (harness say RUN_DIR --stop), or use --force")
+    if loaded.checkpoints_stopped and not force:
+        raise ValueError(f"snapshots stopped during this run ({loaded.checkpoints_stopped[:200]}), so changes made after that are "
+                         "not known. Nothing was undone. Use --force to put back only what the snapshots show.")
     root = run_dir.parents[2]
-    cp = Checkpoints(root, run_dir, "undo.index")
-    if (run_dir / "shadow.index").exists():
-        # Start from the run's own index: only files changed since are read again, and a file the run tracked stays
-        # tracked even if it is ignored now.
-        shutil.copyfile(run_dir / "shadow.index", cp.index)
-    start, last = loaded.checkpoints[0], loaded.checkpoints[-1]
-    touched = cp.changes(start, last)
-    later = {c["path"] for c in cp.changes(last, cp.tree())}
-    clash = sorted({c["path"] for c in touched for path in later if _overlaps(c["path"], path)})
-    if clash and not force:
-        raise ValueError(f"these files were changed after the run: {', '.join(clash)}. Nothing was undone. "
-                         "Use --force to put them back anyway (your later changes to them are lost).")
-    skipped = [c["path"] for c in touched if _linked(root, c["path"])]
-    done = [c for c in touched if c["path"] not in skipped]
-    # New files first, deepest first, so that a file the run replaced by a folder can come back.
-    for c in sorted((c for c in done if c["status"] == "added"), key=lambda c: c["path"].count("/"), reverse=True):
-        target = root / c["path"]
-        if target.is_file() or target.is_symlink():
-            target.unlink()
-    for c in done:
-        if c["status"] != "added":
-            cp._git("checkout", start, "--", c["path"])
-    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped, forced=force)
+    cp = Checkpoints(root, run_dir)
+    # A fresh index of its own each time (no lock left by an interrupted undo can block the next one), starting from
+    # the run's index: only files changed since are read again, and a file the run tracked stays tracked.
+    fd, name = tempfile.mkstemp(prefix="undo-", suffix=".index", dir=run_dir)
+    os.close(fd)
+    index = Path(name)
+    try:
+        if cp.index.exists():
+            shutil.copyfile(cp.index, index)
+        else:
+            index.unlink()
+        start, last = loaded.checkpoints[0], loaded.checkpoints[-1]
+        touched = cp.changes(start, last)
+        later = {c["path"] for c in cp.changes(last, cp.tree(index))}
+        clash = sorted({c["path"] for c in touched for path in later if _overlaps(c["path"], path)})
+        if clash and not force:
+            raise ValueError(f"these files were changed after the run: {', '.join(clash)}. Nothing was undone. "
+                             "Use --force to put them back anyway (your later changes to them are lost).")
+        skipped = [c["path"] for c in touched if _linked(root, c["path"])]
+        left = [c["path"] for c in touched if c["status"] == "repository"]
+        done = [c for c in touched if c["path"] not in skipped and c["path"] not in left]
+        added = {c["path"] for c in done if c["status"] == "added"}
+        # A file the run replaced by a folder comes back only if that folder holds nothing but the run's new files:
+        # git would delete anything else in it, also files that git ignores.
+        others = sorted(f.relative_to(root).as_posix() for c in done if c["status"] != "added" and (root / c["path"]).is_dir()
+                        for f in (root / c["path"]).rglob("*") if f.is_file() and f.relative_to(root).as_posix() not in added)
+        if others and not force:
+            raise ValueError(f"putting back {', '.join(sorted({o.split('/')[0] for o in others}))} would delete files that are not "
+                             f"the run's: {', '.join(others[:10])}. Nothing was undone. Move them, or use --force.")
+        # New files first, deepest first, so that a file the run replaced by a folder can come back.
+        for c in sorted((c for c in done if c["status"] == "added"), key=lambda c: c["path"].count("/"), reverse=True):
+            target = root / c["path"]
+            if target.is_file() or target.is_symlink():
+                target.unlink()
+        back = [c["path"] for c in done if c["status"] != "added"]
+        if back:   # one git call for all of them
+            cp._git("checkout", start, "--pathspec-from-file=-", "--pathspec-file-nul", data="\0".join(back).encode(), index=index)
+    finally:
+        index.unlink(missing_ok=True)
+    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped + left, forced=force)
     note = f" Left alone, because a folder on the way is now a link: {', '.join(skipped)}." if skipped else ""
+    note += f" Left alone, because they are separate repositories: {', '.join(left)}." if left else ""
     return f"{len(done)} files put back as they were before the run: {describe(done)}.{note}"
