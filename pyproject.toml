@@ -1,6 +1,6 @@
 [project]
 name = "agent-harness"
-version = "0.1.1"
+version = "0.1.2"
 description = "A small agent harness with three modes: explore a code base, research from sources, change code in a sandbox."
 readme = "README.md"
 license = "Apache-2.0"

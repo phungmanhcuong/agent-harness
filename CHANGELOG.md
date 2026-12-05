@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2 (2026-12-05)
+
+Documents rebuilt after the model of mockkit. No change to how the harness works.
+
+- Licence: Apache-2.0 (LICENSE, NOTICE). Logo in a light and a dark version.
+- README: description, badges, highlights, a 30-second example that needs no login, a diagram of the loop, a table
+  of all guides.
+- New: `docs/getting-started.md` (all three modes on the example), `docs/reference.md` (every option, setting, tool
+  and status), `CONTRIBUTING.md`, `SECURITY.md`, and `examples/quickstart` with a scripted model.
+- `tests/test_docs.py` keeps the documents true: links work, shown files equal the real ones, the README example
+  prints what the README shows, and every option and setting has a row in the reference.
+
 ## 0.1.1 (2026-12-05)
 
 Lessons from the ShellBench paper (arXiv 2611.32946): among the best models, the harness moves the score about as
