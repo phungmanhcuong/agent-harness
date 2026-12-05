@@ -1,0 +1,3 @@
+{
+  "app/catalog.py": "def find(books, book_id):\n    for book in books:\n        if book[\"id\"] == book_id:\n            return book\n    return None\n\n\ndef count_by_author(books):\n    counts = {}\n    for book in books:\n        counts[book[\"author\"]] = counts.get(book[\"author\"], 0) + 1\n    return counts\n\n\ndef search_title(books, word):\n    word = word.lower()\n    return sorted(\n        (book for book in books if word in book[\"title\"].lower()),\n        key=lambda b: b[\"id\"],\n    )\n"
+}

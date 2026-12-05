@@ -1,0 +1,22 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_turns": 30,
+  "check_rounds": 3,
+  "command_limit_s": 600,
+  "python": "3.12.12",
+  "claude_agent_sdk": "0.2.190",
+  "claude_cli": "2.1.335 (Claude Code)",
+  "projects": [
+    "shop_cents",
+    "models_gen",
+    "changelog",
+    "utc_times",
+    "sorted_ids",
+    "i18n_keys",
+    "registry",
+    "no_mutation",
+    "lowercase_emails",
+    "audit_log"
+  ],
+  "started": "2026-12-05 21:37"
+}

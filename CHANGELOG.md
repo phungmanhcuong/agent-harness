@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 (2026-12-05)
+
+Watch and guide the agent, undo its changes, and let it learn from evidence.
+
+- **Live view:** every step as one short line while the agent works (`--quiet`, `--verbose`); `harness watch RUN_DIR`
+  from another terminal. Control characters are written out, never obeyed.
+- **Step in:** type a message, Ctrl-C to pause, `/stop`; `harness say RUN_DIR "..."` and `--stop` from anywhere.
+  Messages are kept across a crash and a resume.
+- **Approvals in code mode** when a person is there: a diff before each edit, the command before each run; yes, no
+  with a reason, yes to all edits, yes to this command; `--yes` to ask nothing.
+- **The agent's plan and questions:** a `plan` tool you see update live, and an `ask` tool when someone is there.
+- **Undo:** snapshots of the project, kept outside it, list every change (shell commands too); `harness undo`.
+- **Web page (option):** `--web` or `harness web RUN_DIR`, on 127.0.0.1 only, with a key; checked in a real browser.
+- **Lessons from evidence:** a short lesson after a failed check that was then fixed (also a check the agent ran
+  itself, with the new `check` tool), or after your correction; outside the project; approval for lessons built on
+  outside text; `harness lessons list|show|approve|retire|delete`; `--no-lessons`, `--lessons-read-only`.
+- **Measured, not assumed:** `evals/` holds a learning test set up before any model run, its grader (tested on all
+  50 tasks), and every run's record. What it found is in `docs/learning.md`.
+- **Records:** the run record names the model that answered.
+
+Checked by about 580 tests, review rounds 3 to 5 with Gemini (each with a planted mistake, all caught), every accepted
+finding fixed with a failing test first, and the web page tried in a real browser.
+
 ## 0.1.2 (2026-12-05)
 
 Documents rebuilt after the model of mockkit. No change to how the harness works.

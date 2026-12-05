@@ -1,0 +1,4 @@
+{
+  "app/messages.py": "from app.i18n import t\n\n\ndef welcome(name):\n    return t(\"welcome\", name=name)\n\n\ndef goodbye(name):\n    return t(\"bye\", name=name)\n\n\ndef items_in_cart(count):\n    return t(\"items_in_cart\", count=count)\n\n\ndef error_page():\n    return \"Something went wrong. Please try again.\"\n",
+  "locales/en.json": "{\n  \"welcome\": \"Welcome, {name}!\",\n  \"bye\": \"See you soon, {name}.\",\n  \"items_in_cart\": \"You have {count} items in your cart.\"\n}\n"
+}

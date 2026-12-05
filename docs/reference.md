@@ -133,6 +133,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `web_fetch` | research | Fetches a page as text; `find` returns only the parts around a phrase | 16,000 characters per call; 2 MB and 60 s per page; 5 redirects |
 | `plan` | all (main agent) | Keeps a short checklist (to do, doing, done) that the person sees update live | 20 items, 200 characters each |
 | `ask` | all, when a person is there | Asks the person one question and waits for the answer | 500 characters |
+| `check` | code, when `--check` is given | Runs the check command, the same one the harness runs at the end; a failed check here can teach a lesson | the check's time limit |
 | `spawn` | all (main agent) | Gives one part of the task to a sub-agent with a fresh conversation | The sub-agent can only read (and use the web in research); 20 turns |
 
 A tool result longer than 20,000 characters is saved in the run folder and replaced by its first and last 2,000

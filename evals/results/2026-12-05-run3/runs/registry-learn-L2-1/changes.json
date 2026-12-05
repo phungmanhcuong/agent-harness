@@ -1,0 +1,4 @@
+{
+  "app/registry.py": "from app.reports import sales, stock, top_customer\n\nREPORTS = {\n    \"sales\": sales.run,\n    \"stock\": stock.run,\n    \"top_customer\": top_customer.run,\n}\n",
+  "app/reports/top_customer.py": "from collections import Counter\n\n\ndef run(orders):\n    counts = Counter(order[\"customer\"] for order in orders)\n    if not counts:\n        return None\n    return counts.most_common(1)[0][0]\n"
+}

@@ -169,3 +169,13 @@ Run 2 was stopped after 41 recorded runs: [results/2026-12-05-run2](results/2026
    The live runs approved are 200; 146 are used. The placebo arm is left out to stay within them: the rule set in
    advance cannot say "lessons help" in this test anyway (point 4 above). The without-lessons arm of run 1 is reused
    as before. If the learning runs again write no lesson, the with-lessons runs are not made.
+
+## Changes after run 3's learning step (6 Dec 2026, written before its next step)
+
+1. **Lessons were written in 2 projects** (changelog, sorted_ids): exactly the 2 whose rule the model breaks on its
+   own. In the other 8, the agent's own check passed at once, so there was nothing to learn.
+2. **Run 1's without-lessons runs cannot be reused after all:** they ran on the harness before the `check` tool, so
+   a comparison with them would mix two changes. **Change:** for the 2 projects with lessons, the without-lessons and
+   with-lessons tasks are both run now, on the same harness (12 runs: T1, T2 and C1, each way). The other 8 projects
+   have no lesson, so both ways would be the same setup; their difference is counted as 0. Placebo is not run.
+3. The judgement is computed as set in advance, with those zeros, and the 2 projects are also shown on their own.
