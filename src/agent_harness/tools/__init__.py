@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 # kind decides two things: which modes may use the tool, and whether calls of one turn may run together.
 READ, WRITE, SHELL, WEB, SPAWN = "read", "write", "shell", "web", "spawn"
 PLAN, ASK = "plan", "ask"   # only the main agent has these; they talk to the person, not to the files
+CHECK = "check"             # runs the check command the person chose: no approval asked, a snapshot after it
 PARALLEL_KINDS = frozenset({READ, WEB, SPAWN})
 
 

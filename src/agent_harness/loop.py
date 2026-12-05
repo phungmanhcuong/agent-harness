@@ -21,7 +21,8 @@ from .lessons import USABLE_WITHOUT_APPROVAL, WRITER_SYSTEM, LessonStore, eviden
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode, looks_like_test
-from .tools import ASK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params
+from .tools import ASK, CHECK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params
+from .tools.check import CHECK_TOOL
 from .tools.plan import PLAN_TOOL
 from .tools.web import load_page
 from .transcript import PERSON, Listener, Transcript, load, repair
@@ -136,6 +137,8 @@ class Agent:
                      "read_workspace": c.read_workspace},
         )
         extra = (PLAN_TOOL, ASK_TOOL) if self.config.interactive else (PLAN_TOOL,)
+        if self.mode.name == "code" and self.config.check:
+            extra = (*extra, CHECK_TOOL)
         base = _tools if _tools is not None else (*self.mode.tools, SPAWN_TOOL, *extra)
         self.tools: dict[str, Tool] = {t.name: t for t in base}
         self.name = "" if _parent is None else _name    # "" for the main agent, "sub-N" for a sub-agent
@@ -546,7 +549,8 @@ class Agent:
             self._log_fetched()   # before the results: a run cut right after them still knows its pages
             for m in results:
                 self._add(m)
-            if any(tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL) for tc in calls):
+            self._note_self_checks(calls, results)
+            if any(tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK) for tc in calls):
                 self._snapshot_files(f"after step {self.usage.model_calls}")
             self._read_inbox()
             self._wait_while_paused()
@@ -769,6 +773,18 @@ class Agent:
                     if not root._stop_requested.is_set():
                         root.transcript.event("resumed_by_person")
         return root._stop_requested.is_set()
+
+    def _note_self_checks(self, calls: tuple[ToolCall, ...], results: list[Message]) -> None:
+        """The agent's own runs of the check (the check tool, or the check command in the shell): a failed one is
+        evidence for a lesson, like a failed end check. A good agent tests its work, so the end check rarely fails."""
+        check = str(self.config.check or "")
+        if not check or self.parent is not None:
+            return
+        for tc, m in zip(calls, results, strict=True):
+            ran = tc.name == "check" or (tc.name == "shell" and check in str(tc.args.get("command", "")))
+            if ran and m.is_error:
+                self._check_failures.append(m.text[-2000:])
+                self.transcript.event("self_check_failed", tool=tc.name, output=m.text[-500:])
 
     def _held(self) -> str | None:
         """'stopped' or 'paused' when the person asked for that and the next tool call must not start."""

@@ -324,7 +324,8 @@ def _code_prompt(ctx: Context) -> str:
     check = ctx.options.get("check")
     return CODE.format(
         net="" if ctx.options.get("net") else ", and there is no network",
-        check=f"- When you finish, the harness runs `{check}`. The task is done only when it exits with 0.\n" if check else "",
+        check=(f"- When you finish, the harness runs `{check}`. The task is done only when it exits with 0. Test your work "
+               "with the check tool before you answer: it runs that same command.\n") if check else "",
     )
 
 

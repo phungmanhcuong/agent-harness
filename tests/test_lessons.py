@@ -578,3 +578,32 @@ def test_a_persons_correction_is_not_swallowed_by_an_unusable_lesson(ws: Path) -
     box.append(a)
     a.run("q")
     assert [x["trust"] for x in store.all()] == ["outside", "person"]
+
+
+# -- the agent's own checks (found by live run 2: a good agent tests its work, so the end check rarely fails) -------------
+
+
+SELF_CHECK = "python3 -c \"import sys; sys.path.insert(0, 'src'); import money; assert money.fee() == 500, money.fee()\""
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+@pytest.mark.parametrize("how", ["tool", "shell"])
+def test_a_failed_check_the_agent_ran_itself_teaches_a_lesson(ws: Path, how: str) -> None:
+    (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
+    run_check = calls(call("check")) if how == "tool" else calls(call("shell", command=SELF_CHECK))
+    steps = [calls(call("read", path="src/money.py")), calls(call("edit", path="src/money.py", old="4.99", new="5.00")),
+             run_check, calls(call("edit", path="src/money.py", old="5.00", new="500")), run_check, "Done: src/money.py:2"]
+    m = Model(steps, lesson="Amounts in money.py are whole cents (int): 5 dollars is 500.")
+    events: list[dict[str, Any]] = []
+    r = Agent(m, ws, Config(mode="code", check=SELF_CHECK), listeners=[lambda lb, row: events.append(row)]).run("Raise the fee.")
+    assert r.status == DONE and not any(e.get("name") == "check_failed" for e in events)     # the end check passed at once
+    assert any(e.get("name") == "self_check_failed" for e in events)
+    lessons = store_for(ws).all()
+    assert [x["text"] for x in lessons] == ["Amounts in money.py are whole cents (int): 5 dollars is 500."]
+    assert "5.0" in lessons[0]["evidence"]["problem"]
+
+
+def test_the_check_tool_is_offered_only_with_a_check_command(ws: Path) -> None:
+    with_check = Agent(Model(["x"]), ws, Config(mode="code", check="true"))
+    without = Agent(Model(["x"]), ws, Config(mode="code"))
+    assert "check" in with_check.tools and "check" not in without.tools
