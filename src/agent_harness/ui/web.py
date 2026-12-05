@@ -126,7 +126,9 @@ class _Handler(BaseHTTPRequestHandler):
     # -- checks -----------------------------------------------------------------------------------
 
     def _host_ok(self) -> bool:
-        hosts = self.headers.get_all("Host") or []
+        # A request line with no version ("GET /", HTTP/0.9) has no headers: Python 3.13 then sets a plain dict.
+        get_all = getattr(self.headers, "get_all", None)
+        hosts = (get_all("Host") if get_all else None) or []
         return len(hosts) == 1 and hosts[0] == f"127.0.0.1:{self.web.port}"
 
     def _key_ok(self) -> bool:

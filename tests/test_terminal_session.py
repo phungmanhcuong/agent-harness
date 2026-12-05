@@ -11,12 +11,24 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+
+
+_OPEN: list[Session] = []
+
+
+@pytest.fixture(autouse=True)
+def _stop_leftover_runs() -> Iterator[None]:
+    """A test that fails half way never reaches finish(): its harness would wait for an answer for ever."""
+    yield
+    while _OPEN:
+        _OPEN.pop().close()
 
 
 class Session:
@@ -27,6 +39,16 @@ class Session:
                                      stderr=slave, cwd=cwd, env=env, close_fds=True)
         os.close(slave)
         self.out = ""
+        _OPEN.append(self)
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(5)
+        try:
+            os.close(self.master)
+        except OSError:
+            pass   # finish() closed it already
 
     def read_until(self, text: str, timeout: float = 15) -> str:
         end = time.monotonic() + timeout
@@ -53,9 +75,10 @@ class Session:
             self.read_until("[done]", timeout)
         except AssertionError:
             pass
-        code = self.proc.wait(timeout)
-        os.close(self.master)
-        return code
+        try:
+            return self.proc.wait(timeout)
+        finally:
+            self.close()
 
 
 def project(tmp_path: Path, steps: list) -> tuple[Path, Path]:
