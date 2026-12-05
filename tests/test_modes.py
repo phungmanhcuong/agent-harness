@@ -37,7 +37,7 @@ def test_research_report_with_fetched_sources_passes(ws: Path, site: str) -> Non
     ])
     r = a.run("What is the limit?")
     assert r.status == DONE and (ws / "out" / "report.md").read_text().startswith("The limit is 42")
-    assert {t["name"] for t in model.calls[0][2]} == {"read", "list", "search", "web_search", "web_fetch", "write", "edit", "spawn"}
+    assert {t["name"] for t in model.calls[0][2]} == {"read", "list", "search", "web_search", "web_fetch", "write", "edit", "spawn", "plan"}
     assert "out/report.md" in model.calls[0][0]
 
 

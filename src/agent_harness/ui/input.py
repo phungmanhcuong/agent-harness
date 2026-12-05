@@ -46,6 +46,12 @@ class TerminalInput:
     def handle(self, line: str) -> None:
         text = line.strip()
         question = self.pending()
+        if question and question.get("kind") == "question":
+            if text:
+                self.post({"type": "answer", "id": question["id"], "answer": text})
+            else:
+                self.show("   Type your answer and press Enter.")
+            return
         if question:
             word, _, rest = text.partition(" ")
             word = word.lower()

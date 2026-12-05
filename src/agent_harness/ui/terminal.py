@@ -127,6 +127,8 @@ class TerminalView:
 
     def _event(self, label: str, row: dict[str, Any]) -> None:
         name = row.get("name")
+        if name in ("tool_start", "tool_end") and row.get("tool") in ("plan", "ask"):
+            return   # the plan line and the question line say it better
         if name == "tool_start":
             self._say(label, f"▶ {describe(str(row.get('tool', '')), row.get('args') or {})}")
         elif name == "tool_end":
@@ -157,6 +159,15 @@ class TerminalView:
             answer, reason = row.get("answer"), row.get("reason") or ""
             said = {"yes": "yes", "all": "yes, and to all edits in this run", "same": "yes, and to this same command from now on"}
             self._say(label, f"   → {said[answer]}" if answer in said else f"   → no{': ' + reason if reason else ''}", "dim")
+        elif name == "plan":
+            marks = {"done": "✓", "doing": "▶", "todo": "○"}
+            items = " · ".join(f"{marks.get(str(i.get('status')), '○')} {short(str(i.get('text', '')), 60)}" for i in row.get("items") or [])
+            self._say(label, f"📋 Plan: {items}", "cyan")
+        elif name == "question":
+            self._say(label, f"❓ The agent asks: {short(str(row.get('question', '')), 400)}", "yellow")
+            self._say(label, "   (Type your answer and press Enter.)", "yellow")
+        elif name == "answered":
+            self._say(label, f"   → {short(str(row.get('answer', '')), 200)}", "dim")
         elif name == "paused":
             self._say(label, "⏸  Paused. Press Enter to continue, type a message and press Enter, or type /stop.", "yellow")
         elif name == "resumed_by_person":

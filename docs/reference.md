@@ -105,6 +105,8 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `shell` | code | Runs a command in the sandbox | 120 s by default, 600 s at most; 30,000 characters of output |
 | `web_search` | research | Searches the web | 10 results |
 | `web_fetch` | research | Fetches a page as text; `find` returns only the parts around a phrase | 16,000 characters per call; 2 MB and 60 s per page; 5 redirects |
+| `plan` | all (main agent) | Keeps a short checklist (to do, doing, done) that the person sees update live | 20 items, 200 characters each |
+| `ask` | all, when a person is there | Asks the person one question and waits for the answer | 500 characters |
 | `spawn` | all (main agent) | Gives one part of the task to a sub-agent with a fresh conversation | The sub-agent can only read (and use the web in research); 20 turns |
 
 A tool result longer than 20,000 characters is saved in the run folder and replaced by its first and last 2,000
@@ -131,6 +133,7 @@ characters and the file's name.
 | `net` | `False` | As `--net` |
 | `unsafe_shell` | `False` | As `--unsafe-shell` |
 | `ask` | `False` | Code mode: ask a person before each edit, new file and command; the command line sets it when run in a terminal |
+| `interactive` | `False` | A person can answer now: the agent gets the `ask` tool. The command line sets it when run in a terminal |
 | `options` | `{}` | Extra settings for the tools, mainly for tests |
 
 ```python

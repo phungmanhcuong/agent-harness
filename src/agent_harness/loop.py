@@ -19,7 +19,8 @@ from .inbox import Inbox
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode
-from .tools import PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, params
+from .tools import ASK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, params
+from .tools.plan import PLAN_TOOL
 from .tools.web import load_page
 from .transcript import Listener, Transcript, load, repair
 from .ui.preview import preview
@@ -48,6 +49,7 @@ class Config:
     net: bool = False
     unsafe_shell: bool = False
     ask: bool = False                # code mode: ask a person before each edit, new file and command
+    interactive: bool = False        # a person can answer questions now (the agent gets the ask tool)
     options: dict[str, Any] = field(default_factory=dict)
 
 
@@ -125,7 +127,8 @@ class Agent:
             options={**c.options, "check": c.check, "report_dir": c.report_dir, "net": c.net, "unsafe_shell": c.unsafe_shell,
                      "read_workspace": c.read_workspace},
         )
-        base = _tools if _tools is not None else (*self.mode.tools, SPAWN_TOOL)
+        extra = (PLAN_TOOL, ASK_TOOL) if self.config.interactive else (PLAN_TOOL,)
+        base = _tools if _tools is not None else (*self.mode.tools, SPAWN_TOOL, *extra)
         self.tools: dict[str, Tool] = {t.name: t for t in base}
         self.name = "" if _parent is None else _name    # "" for the main agent, "sub-N" for a sub-agent
         # Displays attached to the run. A sub-agent shares its parent's list, so its steps show up too.
@@ -142,6 +145,7 @@ class Agent:
         self._answers: dict[str, dict[str, Any]] = {}
         self._allow_all_edits = False
         self._allowed_commands: set[str] = set()
+        self._questions = 0
         self._resumed_at = 0.0   # a stop posted before a resume belongs to the earlier part of the run
         # Only the main agent has an inbox: a person talks to the run, not to a sub-agent.
         self.inbox: Inbox | None = Inbox(self.run_dir / "inbox.jsonl") if _parent is None else None
@@ -193,7 +197,36 @@ class Agent:
 
     def system(self) -> str:
         role = SUB if self.parent else self.mode.prompt(self.ctx)
-        return f"{COMMON}\n\n{role}\n\nWorkspace: {self.ctx.workspace.root}"
+        person = ""
+        if self.parent is None:
+            person = ("\n\nA person may be watching. For a task with several steps, keep a short plan with the plan tool and "
+                      "update it as you go.")
+            if self.config.interactive:
+                person += (" A person is there now: if something is unclear and the answer changes what you do, ask with the "
+                           "ask tool. Ask only then, and ask one clear question.")
+        return f"{COMMON}\n\n{role}{person}\n\nWorkspace: {self.ctx.workspace.root}"
+
+    def ask_person(self, question: str) -> str:
+        """Ask the person a question and wait for the answer (the ask tool)."""
+        with self._lock:
+            self._questions += 1
+            qid = f"q{self._questions}"
+        self.pending = {"id": qid, "kind": "question"}
+        self.transcript.event("question", id=qid, question=question)
+        try:
+            while True:
+                self._read_inbox()
+                answer = self._answers.pop(qid, None)
+                if answer is not None:
+                    break
+                if self._stop_requested.is_set():
+                    return "The person stopped the run before answering."
+                time.sleep(0.1)
+        finally:
+            self.pending = None
+        text = " ".join(str(answer.get("answer", "")).split())[:2000]
+        self.transcript.event("answered", id=qid, answer=text)
+        return f"The person answered: {text}" if text else "The person gave no answer. Decide yourself and say what you assumed."
 
     def run(self, task: str) -> Result:
         if not task.strip():
@@ -639,6 +672,25 @@ def _spawn(ctx: Context, a: dict[str, Any]) -> str:
     if not a["task"].strip():
         raise ToolError("the task is empty")
     return ctx.agent.spawn(a["task"])
+
+
+def _ask(ctx: Context, a: dict[str, Any]) -> str:
+    if ctx.agent is None:
+        raise ToolError("ask needs a running agent")
+    question = " ".join(str(a["question"]).split())
+    if not question:
+        raise ToolError("the question is empty")
+    if len(question) > 500:
+        raise ToolError("ask one short question (at most 500 characters)")
+    return ctx.agent.ask_person(question)
+
+
+ASK_TOOL = Tool(
+    "ask", ASK,
+    "Ask the person who is watching one clear question, and wait for the answer. Only when the answer changes what you do.",
+    params(("question",), question=("string", "The question")),
+    _ask,
+)
 
 
 SPAWN_TOOL = Tool(

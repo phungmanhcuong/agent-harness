@@ -23,7 +23,7 @@ def test_explore_run_ends_when_the_answer_has_valid_references(ws: Path) -> None
     assert (r.status, r.answer, r.usage.model_calls, r.usage.tool_calls) == (DONE, ANSWER, 2, 1)
     sent = model.calls[1][1]
     assert [m.role for m in sent] == ["user", "assistant", "tool"] and sent[2].text == "src/app.py:4: def parse_config(path):"
-    assert {t["name"] for t in model.calls[0][2]} == {"read", "list", "search", "spawn"}
+    assert {t["name"] for t in model.calls[0][2]} == {"read", "list", "search", "spawn", "plan"}
 
 
 @pytest.mark.parametrize("bad, word", [("It is in the app module.", "no path:line reference"), ("See src/app.py:99", "has 5 lines"),

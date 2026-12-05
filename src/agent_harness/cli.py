@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     # The steps go to standard error, so standard output holds only the answer (for scripts and pipes).
     view = TerminalView(sys.stderr, level=level, show_end=False)
     listeners: list[Listener] = [view]
-    someone_there = sys.stdin.isatty()
+    someone_there = sys.stdin.isatty()   # someone can answer questions typed in this terminal
     try:
         model = make_model(a.model, a.allow_api_key)
         changes = {k: v for k, v in (("max_turns", a.max_turns), ("max_tokens", a.max_tokens)) if v is not None}
@@ -210,10 +210,11 @@ def main(argv: list[str] | None = None) -> int:
             taken += [f"{k}={getattr(config, k)}" for k in ("max_turns", "max_tokens", "window", "check_rounds")]
             print(f"Resuming with the settings of the record: {', '.join(taken)}. Only resume a run folder you trust.", file=sys.stderr)
             agent.config.ask = config.mode == "code" and someone_there
+            agent.config.interactive = someone_there
             agent.ctx.options["ask"] = agent.config.ask
             go = agent.resume_run
         else:
-            config = Config(mode=a.command, **changes)
+            config = Config(mode=a.command, interactive=someone_there, **changes)
             if a.command == "research":
                 config.read_workspace = a.read_workspace
                 if a.out:
