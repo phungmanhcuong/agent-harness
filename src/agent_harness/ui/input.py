@@ -7,6 +7,7 @@ that was being typed when a question appeared can never approve or refuse anythi
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 import unicodedata
@@ -16,16 +17,25 @@ from typing import Any, TextIO
 FILE_KINDS = ("edit", "write")
 
 
+# Characters that show as nothing, or look like a plain space, though they are not one: the Unicode default-ignorable
+# code points, blank "filler" letters and symbols, and spaces other than the ASCII one. Ordinary accent marks are not
+# here: real languages need them.
+_INVISIBLE = (set(range(0x180B, 0x1810)) | set(range(0xFE00, 0xFE10)) | set(range(0xE0100, 0xE01F0)) | set(range(0x1D173, 0x1D17B))
+              | {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, 0x2800})
+
+
 def visible(text: str) -> str:
     """The text with invisible and control characters written out, so that what a person approves is what will run.
-    (Bidirectional overrides can make a command look harmless: CVE-2021-42574, "Trojan Source".)"""
+    (Bidirectional overrides can make a command look harmless: CVE-2021-42574, "Trojan Source"; an invisible mark or a
+    no-break space can make two different words look the same.)"""
     out = []
     for ch in text:
         if ch in "\n\t":
             out.append(ch)
         elif ch == "\x1b":
             out.append("⟨ESC⟩")
-        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") or ch in "  ":
+        elif (unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") or ord(ch) in _INVISIBLE
+              or (unicodedata.category(ch) == "Zs" and ch != " ")):
             out.append(f"⟨U+{ord(ch):04X}⟩")
         else:
             out.append(ch)
@@ -46,10 +56,13 @@ class TerminalInput:
     def __init__(self, post: Callable[[dict[str, Any]], None], pending: Callable[[], dict[str, Any] | None],
                  paused: Callable[[], bool], show: Callable[[str], None]) -> None:
         self.post, self.pending, self.paused, self.show = post, pending, paused, show
+        self._answered: object = None   # the id of the question this terminal last answered
 
     @staticmethod
     def _answer_word(text: str) -> bool:
-        return text.split(" ", 1)[0].lower() in ("y", "yes", "n", "no", "a", "s")
+        """Only a real answer: one of the single words, or a no with its reason ("a quick note" is a message)."""
+        word, _, rest = text.lower().partition(" ")
+        return text.lower() in ("y", "yes", "n", "no", "a", "s") or (word in ("n", "no") and bool(rest.strip()))
 
     def handle(self, line: str) -> None:
         text = line.strip()
@@ -57,6 +70,10 @@ class TerminalInput:
             self.post({"type": "stop"})
             return
         question = self.pending()
+        if question is None:
+            self._answered = None
+        elif question.get("id") == self._answered:
+            question = None   # answered from here; the loop has not taken the answer yet, so this line is a message
         if question and time.time() - float(question.get("shown_at", 0) or 0) < GUARD:
             # It appeared as this line was typed: the line was meant for something else, so it answers nothing.
             if text and not self._answer_word(text):
@@ -65,6 +82,7 @@ class TerminalInput:
             return
         if question and question.get("kind") == "question":
             if text:
+                self._answered = question["id"]
                 self.post({"type": "answer", "id": question["id"], "answer": text})
             else:
                 self.show("   Type your answer and press Enter.")
@@ -74,14 +92,18 @@ class TerminalInput:
             word = word.lower()
             kind = str(question.get("kind", ""))
             if word in ("y", "yes") and not rest:
+                self._answered = question["id"]
                 self.post({"type": "answer", "id": question["id"], "answer": "yes"})
             elif word in ("n", "no"):
                 # "n wrong file": the reason is "wrong file". "no need to touch docs": the whole sentence is the reason.
                 reason = rest.strip() if word == "n" else text
+                self._answered = question["id"]
                 self.post({"type": "answer", "id": question["id"], "answer": "no", "reason": reason if rest.strip() else ""})
             elif word == "a" and not rest and kind in FILE_KINDS:
+                self._answered = question["id"]
                 self.post({"type": "answer", "id": question["id"], "answer": "all"})
             elif word == "s" and not rest and kind == "command":
+                self._answered = question["id"]
                 self.post({"type": "answer", "id": question["id"], "answer": "same"})
             else:
                 if text:
@@ -106,8 +128,19 @@ class TerminalInput:
 def start_reader(stream: TextIO, handle: Callable[[str], None]) -> threading.Thread:
     """Read lines from the terminal in the background until it closes."""
     def read() -> None:
-        for line in stream:
-            handle(line)
+        while True:
+            try:
+                line = stream.readline()
+            except (UnicodeDecodeError, ValueError):
+                continue   # a line that is not text: skipped, the next one is read
+            except OSError:
+                return
+            if not line:
+                return
+            try:
+                handle(line)
+            except Exception as e:   # one bad line must not stop all later input (/stop, answers)
+                print(f"harness: that line could not be used ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
 
     t = threading.Thread(target=read, name="harness-input", daemon=True)
     t.start()

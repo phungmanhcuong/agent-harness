@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,6 +20,9 @@ from .input import choices, visible
 LEVELS = ("quiet", "normal", "verbose")
 _COLORS = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "cyan": "36"}
 RESUMED_PREFIX = "The run was interrupted and has now resumed."
+
+
+NEEDS_THE_PERSON = frozenset({"approval_needed", "question", "paused", "resumed_by_person", "stopped"})
 
 
 def short(text: str, limit: int = 120) -> str:
@@ -62,6 +66,7 @@ class TerminalView:
             raise ValueError(f"level must be one of {', '.join(LEVELS)}")
         self.out = out
         self.level = level
+        self._lock = threading.RLock()   # the loop, the input thread and sub-agents all print
         self.show_end = show_end   # off when the caller prints its own summary at the end
         self.hint = ""             # shown once, under the task line (how to talk to the agent)
         self.sink: Callable[[str, str], None] | None = None   # if set, lines go here (the web page) instead of `out`
@@ -71,8 +76,9 @@ class TerminalView:
         self.color = color
 
     def note(self, text: str) -> None:
-        """A line from the harness itself, not from the run record (hints, the pause message)."""
-        if self.level != "quiet":
+        """A line from the harness itself, not from the run record (hints, the pause message). Shown also with
+        --quiet: it answers what the person typed."""
+        with self._lock:
             self._say("", text, "dim")
 
     def _paint(self, text: str, style: str) -> str:
@@ -92,8 +98,13 @@ class TerminalView:
             self.out.flush()
 
     def __call__(self, label: str, row: dict[str, Any]) -> None:
-        if self.level == "quiet":
+        # With --quiet only what needs the person shows: an approval, a question, a pause or a stop.
+        if self.level == "quiet" and not (row.get("type") == "event" and row.get("name") in NEEDS_THE_PERSON):
             return
+        with self._lock:   # all lines of one event together: a note from the input thread never lands inside a diff
+            self._show(label, row)
+
+    def _show(self, label: str, row: dict[str, Any]) -> None:
         kind = row.get("type")
         if kind == "start":
             if label:
