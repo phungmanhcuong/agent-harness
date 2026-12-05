@@ -164,3 +164,10 @@ def test_a_page_that_sends_an_extra_byte_and_closes_frees_its_place(live: WebPag
 def test_a_broken_request_line_gets_a_proper_reply_that_echoes_nothing(live: WebPage) -> None:
     out = raw(live, b"<script>x</script>\r\n\r\n")
     assert out.startswith(b"HTTP/1.1 400") and b"<script>" not in out
+
+
+
+def test_the_approval_text_is_shown_strictly_left_to_right(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    # Right-to-left letters cannot move parts of a command around: every character shows in the order it runs.
+    assert "#approval-shown{unicode-bidi:bidi-override;direction:ltr}" in body

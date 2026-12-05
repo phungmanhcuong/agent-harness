@@ -382,7 +382,7 @@ class Agent:
         lid = store.add({"mode": self.mode.name, "text": text, "kind": ev["kind"], "trust": ev["trust"],
                          "evidence": {"run": self.run_dir.name, "task": redact(self._task)[:300], "problem": problem, "fix": fix},
                          "from_lessons": list(self._lessons_used)})
-        self.transcript.event("lesson_learned", id=lid, text=text, trust=ev["trust"], kind=ev["kind"])
+        self.transcript.event("lesson_learned", id=lid, text=text, trust=ev["trust"], kind=ev["kind"], dir=str(self.ctx.workspace.root))
 
     def ask_person(self, question: str) -> str:
         """Ask the person a question and wait for the answer (the ask tool)."""

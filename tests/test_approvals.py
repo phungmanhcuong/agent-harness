@@ -173,8 +173,8 @@ def test_while_paused_enter_continues_and_text_is_a_message() -> None:
     r = Recorder(paused=True)
     handle = TerminalInput(r.post, lambda: None, lambda: True, lambda text: None).handle
     handle("")
-    handle("try the other file")
-    assert r.posted == [{"type": "resume"}, {"type": "message", "text": "try the other file"}, {"type": "resume"}]
+    handle("try the other file")   # the loop has not read the first continue yet: only the message is sent
+    assert r.posted == [{"type": "resume"}, {"type": "message", "text": "try the other file"}]
 
 
 @pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")

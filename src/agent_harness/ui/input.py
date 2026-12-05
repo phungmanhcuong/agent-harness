@@ -43,7 +43,7 @@ def visible(text: str) -> str:
 
 
 def choices(kind: str) -> str:
-    extra = "a yes to all edits in this run" if kind in FILE_KINDS else "s yes, and do not ask again for this same command"
+    extra = "a yes to all file changes in this run (edits and new files)" if kind in FILE_KINDS else "s yes, and do not ask again for this same command"
     return f"   y yes · n no (or: n <your reason>) · {extra}"
 
 
@@ -57,6 +57,7 @@ class TerminalInput:
                  paused: Callable[[], bool], show: Callable[[str], None]) -> None:
         self.post, self.pending, self.paused, self.show = post, pending, paused, show
         self._answered: object = None   # the id of the question this terminal last answered
+        self._resumed = False           # a continue was already sent for the pause now on
 
     @staticmethod
     def _answer_word(text: str) -> bool:
@@ -110,14 +111,16 @@ class TerminalInput:
                     self.post({"type": "message", "text": text})
                 self.show("   That was sent as a message. The question is still open:\n" + choices(kind))
             return
-        if self.paused():
+        if not self.paused():
+            self._resumed = False
+        else:
             if text == "/stop":
                 self.post({"type": "stop"})
             elif text:
                 self.post({"type": "message", "text": text})
+            if text != "/stop" and not self._resumed:   # one continue per pause: a second could cancel someone's new pause
                 self.post({"type": "resume"})
-            else:
-                self.post({"type": "resume"})
+                self._resumed = True
             return
         if text == "/stop":
             self.post({"type": "stop"})
@@ -127,14 +130,16 @@ class TerminalInput:
 
 def start_reader(stream: TextIO, handle: Callable[[str], None]) -> threading.Thread:
     """Read lines from the terminal in the background until it closes."""
+    raw = getattr(stream, "buffer", None)   # read bytes when we can: a bad byte is replaced, the rest of the line is kept
+
     def read() -> None:
         while True:
             try:
-                line = stream.readline()
-            except (UnicodeDecodeError, ValueError):
-                continue   # a line that is not text: skipped, the next one is read
-            except OSError:
-                return
+                line = raw.readline().decode("utf-8", errors="replace") if raw is not None else stream.readline()
+            except UnicodeDecodeError:
+                continue   # (only for a stream without bytes underneath) this line is lost, the next one is read
+            except (ValueError, OSError):
+                return     # the stream was closed: nothing more will come
             if not line:
                 return
             try:

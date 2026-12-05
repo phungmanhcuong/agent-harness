@@ -85,7 +85,7 @@ class TerminalView:
         return f"\x1b[{_COLORS[style]}m{text}\x1b[0m" if self.color else text
 
     def _say(self, label: str, text: str, style: str = "") -> None:
-        prefix = f"  [{label}] " if label else ""
+        prefix = f"  [{visible(label)}] " if label else ""
         # Model text, commands and tool output can hold control characters that move the cursor or hide text:
         # they are written out, so what the person sees is what is there.
         for i, line in enumerate(visible(text).split("\n")):
@@ -191,7 +191,8 @@ class TerminalView:
             items = " · ".join(f"{i} ({short(str(t), 70)})" for i, t in zip(row.get("ids") or [], row.get("texts") or [], strict=False))
             self._say(label, f"📚 Using lessons from earlier runs: {items}", "cyan")
         elif name == "lesson_learned":
-            need = " It needs your approval before it is used: harness lessons approve " + str(row.get("id")) if row.get("trust") == "outside" else ""
+            where = f" --dir {row['dir']}" if row.get("dir") else ""
+            need = f" It needs your approval before it is used: harness lessons approve {row.get('id')}{where}" if row.get("trust") == "outside" else ""
             self._say(label, f"📚 Learned lesson {row.get('id')}: {short(str(row.get('text', '')), 200)}{need}", "cyan")
         elif name == "lesson_skipped":
             self._say(label, f"📚 No lesson written: {row.get('reason', '')}", "dim")
@@ -254,7 +255,7 @@ def follow(run_dir: Path, view: Callable[[str, dict[str, Any]], None], poll: flo
                     view(label, row)
                     if not label:
                         finished = row.get("type") == "end"
-        if finished:
+        if finished and not rest.get(run_dir / "transcript.jsonl"):   # not while its next line is half written
             return
         if timeout is not None and time.monotonic() - started > timeout:
             return

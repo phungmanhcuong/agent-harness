@@ -298,6 +298,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16p
 .card h2{font-size:14px;margin:0 0 8px}
 #steps{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow-y:auto}
 #sent{color:var(--green);font-size:13px;min-height:1.4em;margin-top:6px}
+#approval-shown{unicode-bidi:bidi-override;direction:ltr}
 .green{color:var(--green)}.red{color:var(--red)}.yellow{color:var(--yellow)}.dim{color:var(--dim)}.cyan{color:var(--blue)}.bold{font-weight:600}
 pre{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
 button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer;margin:4px 6px 0 0}

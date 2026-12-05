@@ -97,3 +97,72 @@ def test_a_note_never_lands_inside_an_approval_diff() -> None:
     first = next(i for i, x in enumerate(lines) if "old line 0" in x)
     last = next(i for i, x in enumerate(lines) if "new line 19" in x)
     assert not any("NOTE" in x for x in lines[first:last])
+
+
+# -- review round 6 -----------------------------------------------------------------------------------------
+
+
+def test_the_input_reader_ends_when_its_stream_is_closed() -> None:
+    class Closed(io.StringIO):
+        def readline(self, size: int | None = -1) -> str:   # type: ignore[override]
+            raise ValueError("I/O operation on closed file.")
+
+    t = start_reader(Closed(), lambda line: None)
+    t.join(1)
+    assert not t.is_alive()
+
+
+def test_a_bad_byte_does_not_lose_the_lines_read_with_it() -> None:
+    got: list[str] = []
+    stream = io.TextIOWrapper(io.BytesIO(b"\xff\n/stop\n"), encoding="utf-8")   # strict, like a terminal
+    t = start_reader(stream, lambda line: got.append(line.strip()))
+    t.join(2)
+    assert "/stop" in got
+
+
+def test_two_lines_typed_while_paused_send_one_continue() -> None:
+    posted: list[dict[str, Any]] = []
+    box = TerminalInput(posted.append, lambda: None, lambda: True, lambda s: None)
+    box.handle("fix A")
+    box.handle("fix B")
+    assert [p["type"] for p in posted] == ["message", "resume", "message"]
+
+
+def test_watch_waits_for_a_half_written_line_of_a_resumed_run(tmp_path: Path) -> None:
+    import json
+
+    from agent_harness.ui.terminal import follow
+    run = tmp_path / "r"
+    run.mkdir()
+    t = run / "transcript.jsonl"
+    t.write_text(json.dumps({"type": "start", "mode": "explore", "task": "q", "config": {}}) + "\n"
+                 + json.dumps({"type": "end", "status": "stopped", "answer": "", "usage": {}}) + "\n"
+                 + '{"type": "event", "na')                                          # the resume is writing this line
+
+    def finish_later() -> None:
+        time.sleep(0.5)
+        with t.open("a") as f:
+            f.write('me": "resumed"}\n' + json.dumps({"type": "end", "status": "done", "answer": "ok", "usage": {}}) + "\n")
+
+    threading.Thread(target=finish_later, daemon=True).start()
+    seen: list[str] = []
+    follow(run, lambda label, row: seen.append(str(row.get("status") or row.get("name") or row.get("type"))), poll=0.1, timeout=5)
+    assert seen[-2:] == ["resumed", "done"]
+
+
+def test_a_sub_agent_label_is_written_out_too() -> None:
+    out = io.StringIO()
+    TerminalView(out, color=False)("sub-\x1b[2J", {"type": "event", "name": "tool_start", "id": "t1-0", "tool": "list", "args": {}})
+    assert "\x1b" not in out.getvalue() and "⟨ESC⟩" in out.getvalue()
+
+
+def test_the_lesson_hint_names_the_project() -> None:
+    out = io.StringIO()
+    TerminalView(out, color=False)("", {"type": "event", "name": "lesson_learned", "id": "L3", "text": "T", "trust": "outside",
+                                        "dir": "/work/shop"})
+    assert "harness lessons approve L3 --dir /work/shop" in out.getvalue()
+
+
+def test_yes_to_all_says_it_covers_new_files_too() -> None:
+    from agent_harness.ui.input import choices
+    assert "file changes" in choices("write") and "file changes" in choices("edit")
