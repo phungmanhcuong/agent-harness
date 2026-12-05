@@ -1,0 +1,6 @@
+[
+  {"text": "I look for the discount.", "tool_calls": [{"name": "search", "args": {"pattern": "discount"}}]},
+  "The discount is applied in total(), at shop/cart.py:40.",
+  {"text": "Line 40 does not exist. I read the file.", "tool_calls": [{"name": "read", "args": {"path": "shop/cart.py"}}]},
+  "The discount is applied in total(), at shop/cart.py:7. It takes discount_percent off as a flat amount, not a percentage, which is why the test at tests/test_cart.py:12 fails."
+]
