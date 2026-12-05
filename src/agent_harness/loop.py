@@ -9,7 +9,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -79,7 +79,8 @@ class Agent:
         _name: str = "transcript", _resumed: bool = False,
     ) -> None:
         self.model = model
-        self.config = config or Config()
+        # A copy: the agent fills in fields (the report folder), and the caller may use its Config again.
+        self.config = replace(config, options=dict(config.options)) if config else Config()
         if self.config.mode not in MODES:
             raise ValueError(f"unknown mode '{self.config.mode}' (modes: {', '.join(MODES)})")
         self.mode: Mode = MODES[self.config.mode]
@@ -172,6 +173,13 @@ class Agent:
         counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions")
         for k in counted:
             setattr(agent.usage, k, int(loaded.usage.get(k, 0)))
+        for sub in sorted(run_dir.glob("sub-*.jsonl")):   # pages a sub-agent fetched, also if its answer was never recorded
+            try:
+                loaded.fetched |= load(sub).fetched
+            except ValueError:
+                continue
+        agent.ctx.fetched |= loaded.fetched
+        agent._logged_fetched |= loaded.fetched
         for url in loaded.fetched:
             page = load_page(run_dir, url)
             if page is not None:
@@ -247,9 +255,9 @@ class Agent:
                     results[i] = Message("tool", m.text + f"\n[harness: this call has returned the same result {n} times in this run. "
                                          "Repeating it will not change anything: do something different, or give your answer.]",
                                          tool_call_id=m.tool_call_id, tool_name=m.tool_name, is_error=m.is_error)
+            self._log_fetched()   # before the results: a run cut right after them still knows its pages
             for m in results:
                 self._add(m)
-            self._log_fetched()
             if worst >= c.same_call_limit:
                 status, problems = STUCK, [f"the same tool call returned the same result {worst} times"]
                 break
@@ -266,7 +274,10 @@ class Agent:
         self.messages.append(m)
         # The usage so far goes on every line (the root's, which includes sub-agents), so a run that is cut
         # anywhere can count on from there.
-        self.transcript.message(m, {k: v for k, v in asdict(self._root().usage).items() if k != "extra"})
+        root = self._root()
+        with root._lock:
+            usage = {k: v for k, v in asdict(root.usage).items() if k != "extra"}
+        self.transcript.message(m, usage)
 
     def _drain_steering(self) -> None:
         with self._lock:
@@ -325,14 +336,14 @@ class Agent:
         f = self._factor
         room = max(c.window // 10, c.window - (self._overhead or 0))   # what the conversation itself may use
         now = context.size(self.messages)
-        limit = room * context.COMPACT_AT / f
+        # All in real tokens (estimate times factor), so a factor that changes between two checks cannot shift the marks.
+        real, limit, full = now * f, room * context.COMPACT_AT, room * 0.95
         # After a compaction that could not get under the limit (a huge task text, say), wait until the
-        # conversation has grown again instead of paying for a new attempt every turn.
-        # The wait ends at the latest when the window is nearly full, unless the last attempt itself ended
-        # there: then no attempt can help, and only growth earns a new one.
-        full = room * 0.95 / f
+        # conversation has grown again instead of paying for a new attempt every turn. The wait ends at the
+        # latest when the window is nearly full, unless the last attempt itself ended there: then no attempt
+        # can help, and only growth earns a new one.
         wait = self._compact_floor * context.REGROW
-        if now <= max(limit, wait if self._compact_floor >= full else min(wait, full)):
+        if real <= max(limit, wait if self._compact_floor >= full else min(wait, full)):
             return
         cut = context.split_point(self.messages, int(room * context.KEEP_TAIL_SHARE / f))
         masked = context.mask(self.messages, cut)
@@ -347,15 +358,15 @@ class Agent:
             if summarised is not None and context.size(summarised) < context.size(masked):
                 shorter, how = summarised, "summary"
         if context.size(shorter) >= now:
-            self._compact_floor = now
+            self._compact_floor = int(real)
             return
         self.messages = shorter
-        self._compact_floor = context.size(shorter)
+        self._compact_floor = int(context.size(shorter) * f)
         self.usage.compactions += 1
         # What the model knew of the files may be gone with the old results: read again before changing.
         self.ctx.seen.clear()
         self.transcript.compaction(shorter)
-        self.transcript.event("compacted", how=how, before=now, after=self._compact_floor)
+        self.transcript.event("compacted", how=how, before=now, after=context.size(shorter))
 
     def _end_check(self, answer: str) -> list[str]:
         if self.parent is not None:

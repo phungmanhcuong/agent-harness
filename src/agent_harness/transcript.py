@@ -53,9 +53,15 @@ class Loaded:
 
 def _row(raw: bytes) -> dict[str, Any]:
     """One line as a checked row. Raises for anything load() could not use."""
-    row = json.loads(raw.decode("utf-8"))
+    def no_constant(name: str) -> None:
+        raise ValueError(f"{name} is not a number a transcript can hold")
+
+    row = json.loads(raw.decode("utf-8"), parse_constant=no_constant)
     if not isinstance(row, dict):
         raise ValueError("not an object")
+    usage = row.get("usage")
+    if usage is not None and not (isinstance(usage, dict) and all(isinstance(v, (int, float, dict)) and not isinstance(v, bool) for v in usage.values())):
+        raise ValueError("usage is not a set of numbers")
     kind = row.get("type")
     if kind == "start" and not isinstance(row.get("config", {}), dict):
         raise ValueError("config is not an object")
@@ -64,8 +70,8 @@ def _row(raw: bytes) -> dict[str, Any]:
     elif kind == "compaction":
         for m in row["messages"]:
             Message.from_dict(m)
-    elif kind == "event" and row.get("name") == "fetched":
-        [str(u) for u in row["urls"]]
+    elif kind == "event" and row.get("name") == "fetched" and not (isinstance(row["urls"], list) and all(isinstance(u, str) for u in row["urls"])):
+        raise ValueError("urls is not a list of texts")
     return row
 
 

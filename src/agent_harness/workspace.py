@@ -73,7 +73,8 @@ class Workspace:
                 raise Denied(f"not readable in this mode: {path} (readable: {where})")
         elif not _inside(full, self.root):
             raise Denied(f"outside the workspace: {path}")
-        if _inside(full, self.root / ".harness") and full != self.root / ".harness":
+        inner = full.relative_to(self.root).parts if _inside(full, self.root) else ()
+        if len(inner) > 1 and inner[0].casefold() == ".harness":   # any letter case: .HARNESS is .harness on a macOS disk
             raise Denied(f"the records of other runs are not readable: {path}")
         return full
 

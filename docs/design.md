@@ -16,7 +16,7 @@ three modes, because the three uses need different rules:
 |---|---|---|---|
 | `explore` | answer a question about a code base | nothing | the answer has a `path:line`, and every one exists |
 | `research` | answer a question from web sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
-| `code` | change code | only the workspace, inside a sandbox | the check command exits with 0 |
+| `code` | change code | only the workspace, inside a sandbox | the check command exits with 0 (without `--check`: when the model stops) |
 
 ## The loop
 
@@ -70,8 +70,9 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
   for the Messages API with native tool calls and prompt caching would be cheaper for long runs; it fits behind
   the same interface and is not built.
 - **Kept apart from the workspace.** The Claude CLI is started in an empty temp folder, with no setting sources
-  and only the MCP servers named by the harness (none), so a project's own `.claude` settings, hooks or MCP
-  servers are not loaded.
+  and the strict MCP option with no server named, so a project's own `.claude` settings, hooks or MCP servers
+  are not loaded. What the CLI reads for itself on this machine (its login, managed policy) is outside the
+  harness's control and was not examined.
 - **A guard:** if `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set, the Claude CLI bills that key instead of the login, so the model
   refuses to start unless `--allow-api-key` is given.
 
@@ -107,8 +108,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
    folders (the exact list per mode is under "The loop"). `.git/` and `.harness/` are never
    written by the file tools, in any letter case (`.GIT` is `.git` on a macOS disk), and a `.git` folder is
    protected at any depth (a vendored repository or a submodule has hooks too): a hook written into `.git/hooks`
-   would run outside every rule. The records of other runs under `.harness/` cannot be read; a run can read its
-   own folder there, which holds the large tool results. `edit` and `write` put the new content beside the file
+   would run outside every rule. The records of other runs under `.harness/` cannot be read, by the file tools
+   or by shell commands; a run can read its own folder there, which holds the large tool results. `edit` and `write` put the new content beside the file
    and move it into place, so a file is never left half written and a second name for the same content (a hard
    link) keeps the old content.
    **Research mode reads only its report folder** unless the run is started with `--read-workspace`. Web pages
@@ -118,7 +119,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
    mechanisms codex and gemini-cli use. Writes are possible only in the workspace and a private temp folder, the
    network is off unless the run is started with `--net`, and environment variables whose names look like
    secrets (`*KEY*`, `*TOKEN*`, `AWS_*`, `GH_*` and others) or whose value is a URL with a password are not
-   passed on. On macOS the profile also forbids asking the system to start a program (`open`, launchd jobs,
+   passed on. Neither is the harness's own Python environment: with `uv run harness ...` the project's `pytest`
+   would otherwise be the harness's. On macOS the profile also forbids asking the system to start a program (`open`, launchd jobs,
    AppleEvents) and closes the keychain; without that rule a test on this project's own first profile started
    an application outside the sandbox. It also forbids storing preferences through the system's preference
    service, which a second test showed to be a way to write outside the write folders. On Linux the command gets its own session and process list, so it
@@ -144,6 +146,9 @@ Rules are enforced in code at three levels. None of them depends on the model ob
   allows only what a build needs would be stronger; it is not built.
 - Without `--net`, macOS closes all networking for a command, `127.0.0.1` and local sockets included, so a test
   suite that opens a local port fails there. On Linux the command has a private loopback and such tests work.
+- With `--net` the command shares the machine's network: it can reach services on `127.0.0.1` too. Local
+  sockets of other programs stay closed on macOS (except the one for name lookups) and are hidden with `/run`
+  and `/tmp` on Linux.
 - With `--net`, a command in `code` mode can send anything it can read anywhere: the workspace, and most of the
   home folder outside the blocked locations.
 
@@ -210,7 +215,7 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 | Mode | Check | What it does not check |
 |---|---|---|
 | `explore` | The answer has at least one `path:line` or `path:line-line`, and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. What counts as a reference: a token whose last part looks like a file name (a known extension, a dot file, `Makefile` and the like) or that names an existing file; `redis.prod:6379` and `ghcr.io/org/app:18` do not count. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
-| `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote line, `> "sentence" (URL)`, of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing, typographic quotes, backticks and link marks are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
+| `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote, `> "sentence" (URL)` on one or more `>` lines in a row (checked as a whole), of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing, typographic quotes, backticks and link marks are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
 | `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests. The harness lists the files changed by `edit` and `write` at the end; changes made by shell commands are not in that list, so the diff is what to read. |
 
 These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the

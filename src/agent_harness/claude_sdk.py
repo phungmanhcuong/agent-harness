@@ -114,9 +114,17 @@ class ClaudeSDKModel:
                 tools=[], system_prompt=_system(system, tools), max_turns=3, setting_sources=[], strict_mcp_config=True,
                 permission_mode="dontAsk", cwd=empty, output_format={"type": "json_schema", "schema": SCHEMA}, model=self.model,
             )
-            async for m in query(prompt=_prompt(messages), options=options):
-                if isinstance(m, ResultMessage):
-                    result = m
+            # Also when the wait is cancelled (a timeout), the SDK's stream and its CLI process are closed
+            # here, before the folder goes away.
+            stream = query(prompt=_prompt(messages), options=options)
+            try:
+                async for m in stream:
+                    if isinstance(m, ResultMessage):
+                        result = m
+            finally:
+                close = getattr(stream, "aclose", None)
+                if close is not None:
+                    await close()
         if result is None:
             raise ModelError("the SDK returned no result message")
         if result.is_error:

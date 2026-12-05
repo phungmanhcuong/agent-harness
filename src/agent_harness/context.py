@@ -87,14 +87,16 @@ def render(messages: Sequence[Message], budget: int | None = None) -> str:
     and as many of the newest as fit are kept; the request must itself fit the window."""
     parts = [_render_one(m) for m in messages]
     if budget is not None and sum(tokens(p) for p in parts) > budget and len(parts) > 2:
+        # Always kept: the task, and an earlier summary right after it (it is all that is left of what came before).
+        head = 2 if len(messages) > 1 and messages[1].role == "summary" else 1
         kept: list[str] = []
-        used = tokens(parts[0]) + 30
-        for part in reversed(parts[1:]):
+        used = sum(tokens(p) for p in parts[:head]) + 30
+        for part in reversed(parts[head:]):
             used += tokens(part)
             if used > budget:
                 break
             kept.insert(0, part)
-        parts = [parts[0], f"[{len(parts) - 1 - len(kept)} older messages were left out of this request for lack of room]", *kept]
+        parts = [*parts[:head], f"[{len(parts) - head - len(kept)} older messages were left out of this request for lack of room]", *kept]
     return "\n\n".join(parts)
 
 

@@ -26,7 +26,7 @@ MAX_TIMEOUT = 600
 MAX_OUTPUT = 30_000
 # Variables with these words in the name are not passed to the command.
 SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "COOKIE", "SESSION", "DSN")
-SECRET_NAME = re.compile(r"AUTH(?!OR)|_PWD$")
+SECRET_NAME = re.compile(r"AUTH(?!OR(?:_|$))|_PWD$|^(NETRC|KUBECONFIG|DOCKER_CONFIG)$")   # GIT_AUTHOR_NAME stays; AUTHORIZATION goes
 SECRET_PREFIXES = ("AWS_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_", "GOOGLE_", "AZURE_", "SSH_")
 # Read access to these is denied inside the sandbox (best effort; the home folder as a whole stays readable).
 SECRET_PATHS = (".ssh", ".aws", ".gnupg", ".netrc", ".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile",
@@ -38,11 +38,19 @@ _URL_WITH_PASSWORD = re.compile(r"://[^/@\s]+@")   # user:password@ or token@ be
 
 
 def clean_env(env: dict[str, str]) -> dict[str, str]:
+    """The environment for a command: no secrets, and not the harness's own Python environment
+    (with `uv run harness ...` the project's `pytest` would otherwise be the harness's)."""
+    own = os.path.realpath(sys.prefix)
+    own_venv = bool(env.get("VIRTUAL_ENV")) and os.path.realpath(env["VIRTUAL_ENV"]) == own
     out = {}
     for k, v in env.items():
         up = k.upper()
         if any(w in up for w in SECRET_WORDS) or SECRET_NAME.search(up) or up.startswith(SECRET_PREFIXES) or _URL_WITH_PASSWORD.search(v):
             continue
+        if own_venv and up in ("VIRTUAL_ENV", "UV_RUN_RECURSION_DEPTH", "UV_INTERNAL__PARENT_INTERPRETER"):
+            continue
+        if up == "PATH" and own_venv:
+            v = os.pathsep.join(p for p in v.split(os.pathsep) if os.path.realpath(p) != os.path.join(own, "bin"))
         out[k] = v
     return out
 
@@ -89,7 +97,13 @@ def _q(path: Path) -> str:
     return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp: Path, net: bool) -> list[str]:
+def _resolver_dir() -> Path | None:
+    """The folder under /run that /etc/resolv.conf points into, if it does: name lookups need it."""
+    real = Path(os.path.realpath("/etc/resolv.conf"))
+    return real.parent if real.is_file() and Path("/run") in real.parents else None
+
+
+def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp: Path, net: bool, run_dir: Path | None = None) -> list[str]:
     """The argv that runs `command` in the sandbox. Raises ToolError when there is none."""
     kind = sandbox_kind()
     home = Path(os.path.realpath(Path.home()))
@@ -112,8 +126,17 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
             '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.open")'
             ' (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))',
         ]
+        # The records of other runs are not readable; the run's own folder (large tool results) is.
+        rules.append(f"(deny file-read* (subpath {_q(cwd / '.harness' / 'runs')}))")
+        if run_dir is not None:
+            rules.append(f"(allow file-read* (subpath {_q(run_dir)}))")
         if not net:
             rules.append("(deny network*)")
+        else:
+            # With the network on, local sockets of other programs (an SSH agent, a container service) stay
+            # closed; the one for name lookups is needed.
+            rules.append("(deny network-outbound (remote unix-socket))")
+            rules.append('(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))')
         return ["sandbox-exec", "-p", "\n".join(rules), "/bin/sh", "-c", command]
     if kind == "bwrap":
         # --new-session: no access to the caller's terminal. --unshare-pid with a fresh /proc: the harness
@@ -123,8 +146,9 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
                 # Empty folders of its own instead of the system's: builds can write to /tmp, and sockets of
                 # other programs under /run and /tmp (a container service, the desktop session) are not there.
                 "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run"]
-        if net and Path("/run/systemd/resolve").is_dir():
-            argv += ["--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"]   # name lookups need it
+        resolver = _resolver_dir() if net else None
+        if resolver is not None:
+            argv += ["--ro-bind", str(resolver), str(resolver)]   # name lookups need it
         argv += ["--ro-bind", str(cwd), str(cwd)]   # the workspace may lie under one of the folders just emptied
         for w in (*write_roots, tmp):
             argv += ["--bind", str(w), str(w)]
@@ -132,6 +156,11 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
             for g in [w / ".harness", *_git_dirs(w)]:
                 if g.exists():
                     argv += ["--ro-bind", str(g), str(g)]
+        # The records of other runs are not readable; the run's own folder (large tool results) is.
+        if (cwd / ".harness" / "runs").is_dir():
+            argv += ["--tmpfs", str(cwd / ".harness" / "runs")]
+            if run_dir is not None and run_dir.is_dir():
+                argv += ["--ro-bind", str(run_dir), str(run_dir)]
         for s in SECRET_PATHS:
             p = home / s
             if p.is_dir():
@@ -162,7 +191,7 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
         if ctx.options.get("unsafe_shell"):
             argv = ["/bin/sh", "-c", command]
         else:
-            argv = sandbox_command(command, ws.root, ws.write_roots, Path(os.path.realpath(tmp)), bool(ctx.options.get("net")))
+            argv = sandbox_command(command, ws.root, ws.write_roots, Path(os.path.realpath(tmp)), bool(ctx.options.get("net")), ws.run_dir)
         env = clean_env(dict(os.environ))
         env.update({"TMPDIR": str(tmp), "HARNESS": "1"})
         # Output goes to a file, not a pipe: a child that outlives the command cannot hold the tool by

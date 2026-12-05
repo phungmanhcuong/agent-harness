@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -75,7 +76,7 @@ def _read(ctx: Context, a: dict[str, Any]) -> str:
 
 def _walk(root: Path) -> Any:
     for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if d.casefold() not in SKIP_DIRS)
         for name in sorted(files):
             yield Path(folder) / name
 
@@ -90,7 +91,7 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
         if pattern.startswith(("/", "~")) or ".." in Path(pattern).parts:
             raise ToolError(f"the glob must be relative and without '..': {pattern}")
         try:
-            found = sorted(p for p in full.glob(pattern) if not (set(p.relative_to(full).parts) & SKIP_DIRS))
+            found = sorted(p for p in full.glob(pattern) if not ({x.casefold() for x in p.relative_to(full).parts} & SKIP_DIRS))
         except (ValueError, NotImplementedError, OSError) as e:
             raise ToolError(f"bad glob '{pattern}': {e}") from e
         for p in found:
@@ -126,8 +127,10 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
         if glob and not f.match(glob):
             continue
         try:
-            if ctx.workspace.readable(str(f)) != f or f.stat().st_size > MAX_FILE_BYTES:
-                continue  # a symlink (its target is searched where it really is), or too large
+            st = f.lstat()
+            # Only plain files: reading a named pipe would wait for ever, and a link is searched where its target really is.
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or ctx.workspace.readable(str(f)) != f:
+                continue
             data = f.read_bytes()
         except (OSError, Denied):
             continue

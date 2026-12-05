@@ -56,7 +56,7 @@ not exist, no model login, a disk error).
 | `--model NAME` | all | `claude` (the Claude Code default), a model id, or `fake:script.json` for an offline run (see below) |
 | `--max-turns N` | all | model calls before the run stops; default 50 |
 | `--max-tokens N` | all | tokens for the whole run, sub-agents included; default 3,000,000 |
-| `--out DIR` | research | the folder that gets `report.md`; default `<dir>/reports/<run>`. It must be new or empty, and not the workspace: the agent can read and change everything in it |
+| `--out DIR` | research | the folder that gets `report.md`; default `<dir>/reports/<run>`. It must be new or empty, and neither the workspace nor a folder that holds it: the agent can read and change everything in it |
 | `--read-workspace` | research | let the agent read the files in `--dir`; off by default |
 | `--check CMD` | code | a command that must exit with 0. Optional: without it nothing verifies the run, and the status line says so |
 | `--net` | code | let shell commands use the network. Without it, on macOS even `127.0.0.1` is closed, so tests that open a local port fail; on Linux commands get a private loopback |
@@ -80,7 +80,8 @@ text (a final answer) or an object with tool calls:
   the other files of the workspace unless you pass `--read-workspace`: a web page can carry instructions, and a
   model that can read your files and fetch any URL can be led to send one through the other.
 - **code:** read, list and search as in explore, plus edit and write inside the workspace and a shell. The shell runs in the
-  operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): it cannot write outside the workspace, has no
+  operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): it cannot write outside the workspace and a
+  private temp folder, has no
   network unless you pass `--net`, and does not get environment variables that look like secrets.
 - In every mode the file tools (`edit`, `write`) never write into `.git/` or `.harness/`, and sub-agents can only
   read. Shell commands cannot write into either (they can read them), which the sandbox enforces, `.git` folders of sub-projects included, with one

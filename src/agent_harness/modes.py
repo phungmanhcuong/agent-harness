@@ -70,10 +70,13 @@ _TEXT_ENDS = frozenset(["py", "pyi", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go
 
 def _file_like(path: str) -> bool:
     """Is this token a file path, and not a time (10:30), a host with a port (redis.prod:6379) or an
-    image with a tag (ghcr.io/org/app:18)? The last part of a path must look like a file name."""
+    image with a tag (ghcr.io/org/app:18)?"""
     name = path.rsplit("/", 1)[-1]
-    if (name.startswith(".") and len(name.strip(".")) > 1) or name.lower() in _PLAIN_NAMES:
-        return True   # a dot file such as .gitignore or .env.example
+    if (name.startswith(".") and len(name.strip(".")) > 1) or name.lower().split(".")[0] in _PLAIN_NAMES:
+        return True   # a dot file such as .gitignore; Makefile, Dockerfile.prod
+    if "/" in path.strip("./"):
+        first = path.lstrip("./").split("/", 1)[0]
+        return "." not in first or path.startswith(("/", "./", "../"))   # a path, unless it starts like a host name
     return "." in name and name.rsplit(".", 1)[-1].lower() in _TEXT_ENDS
 
 
@@ -134,7 +137,21 @@ def report_path(ctx: Context) -> Path:
 
 
 MIN_QUOTE = 25
-_FENCED = re.compile(r"```.*?```", re.S)
+def without_code_blocks(text: str) -> str:
+    """The text without fenced code blocks. A block starts and ends with a line that begins with ``` or ~~~;
+    backticks in the middle of a line do not start one."""
+    out, fence = [], ""
+    for line in text.splitlines():
+        mark = line.lstrip()[:3]
+        if not fence and mark in ("```", "~~~"):
+            fence = mark
+        elif fence and mark == fence:
+            fence = ""
+        elif not fence:
+            out.append(line)
+    return "\n".join(out)
+
+
 _INLINE = re.compile(r"`[^`\n]*`")
 _LINK_MARK = re.compile(r" ?<https?://[^>\s]*>")   # with the space that page_text puts before it
 _FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
@@ -148,24 +165,36 @@ def fold(text: str) -> str:
 
 
 def quotes(report: str) -> list[tuple[str, str]]:
-    """(quote, url) for every quote line of the report: a line that starts with '>' and has a URL.
-    The URL at the end of the line is the source; a link inside the quoted words belongs to the quote."""
-    out = []
+    """(quote, url) for every quote of the report: one or more lines in a row that start with '>',
+    with a URL. The URL at the end is the source; a link inside the quoted words belongs to the quote.
+    A quote over several lines is checked as a whole, so no line of it escapes the check."""
+    blocks: list[list[str]] = []
+    open_block = False
     for line in report.splitlines():
-        if not line.lstrip().startswith(">"):
-            continue
-        found = urls(line)
+        if line.lstrip().startswith(">"):
+            body = line.lstrip().lstrip(">").strip()
+            if not open_block:
+                blocks.append([])
+                open_block = True
+            if body:
+                blocks[-1].append(body)
+            if body and urls(_INLINE.sub(" ", body)) and body.rstrip(" .)]*_").endswith(tuple(urls(_INLINE.sub(" ", body))[-1:])):
+                open_block = False   # the source closes the quote; the next '>' line starts a new one
+        else:
+            open_block = False
+    out = []
+    for lines in blocks:
+        text = " ".join(lines)
+        found = urls(_INLINE.sub(" ", text))   # a URL in backticks is code, not the source
         if not found:
             continue
         source = found[-1]
-        text = line.lstrip().lstrip(">")
-        text, links = re.subn(r"\[([^\]]*)\]\(\s*" + re.escape(source) + r"[^)]*\)\s*$", " ", text.rstrip())  # ... [label](source)
+        text, links = re.subn(r"\[([^\]]*)\]\(\s*" + re.escape(source) + r"[^)]*\)[\s.,;:)\]*_]*$", " ", text.rstrip())  # ... [label](source).
         if not links:
             cut = text.rfind(source)
             if cut != -1:
                 text = text[:cut]
-        text = fold(text).strip(" \"'()[]<>-:;,.")
-        out.append((text, source))
+        out.append((fold(text).strip(" \"'()[]<>-:;,."), source))
     return out
 
 
@@ -174,7 +203,7 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
     shown = ctx.workspace.show(report)
     if not report.is_file():
         return [f"There is no report at {shown}. Write it with the write tool."]
-    text = _FENCED.sub(" ", report.read_text(encoding="utf-8", errors="replace"))  # a URL inside code is not a citation
+    text = without_code_blocks(report.read_text(encoding="utf-8", errors="replace"))  # a URL inside a code block is not a citation
     pairs = quotes(text)
     # What counts as cited: every URL outside code, except links that are part of a quoted sentence.
     cited: list[str] = []

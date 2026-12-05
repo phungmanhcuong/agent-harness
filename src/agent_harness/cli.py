@@ -42,7 +42,7 @@ def make_model(name: str, allow_api_key: bool) -> Model:
 
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", default="claude", help="'claude' (the Claude Code default), a Claude model id, or fake:SCRIPT.json")
-    p.add_argument("--allow-api-key", action="store_true", help="run even when ANTHROPIC_API_KEY is set (calls are billed to it)")
+    p.add_argument("--allow-api-key", action="store_true", help="run even when ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set (calls are then billed to it, not to the Claude Code login)")
     p.add_argument("--max-turns", type=int, default=None)
     p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run")
 
