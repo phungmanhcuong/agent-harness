@@ -1,0 +1,163 @@
+# Reference
+
+Everything you can set or see, in one place. For a walk-through, start with [getting started](getting-started.md).
+A test (`tests/test_docs.py`) fails if a command-line option or a setting is missing from this page.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `harness explore "task"` | Answer a question about the code in `--dir`. Changes nothing. |
+| `harness research "task"` | Answer a question from web sources; writes a report. |
+| `harness code "task"` | Change the code in `--dir`, with a sandboxed shell. |
+| `harness resume RUN_DIR` | Continue a run that stopped or was interrupted. |
+
+Run them as `uv run harness ...` from the repository, or as `harness ...` once the package is installed.
+
+### Options of every mode
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--dir PATH` | current folder | The project the agent works on. It must be writable, also for `explore`: the run record goes into it. |
+| `--model NAME` | `claude` | `claude` uses the Claude Code default model; a model id such as `claude-sonnet-5-5` picks one; `fake:script.json` uses a scripted model (see [below](#scripted-model)). |
+| `--allow-api-key` | off | Run although `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a `CLAUDE_CODE_USE_*` setting is set. Calls then do not go through your Claude Code login and may be billed. |
+| `--max-turns N` | 50 | Model calls of the main agent before the run stops. Each sub-agent has its own limit of 20. |
+| `--max-tokens N` | 3,000,000 | Tokens for the whole run, sub-agents and summaries included. |
+
+### Options of `research`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--out DIR` | `<dir>/reports/<run>` | The folder that gets `report.md`. It must be new or empty, and must not be the project or hold it: the agent can read and change everything in it. |
+| `--read-workspace` | off | Let the agent read the files of `--dir`. Off because a web page can carry instructions, and an agent that can read your files and fetch any address can be led to send one to the other. |
+
+### Options of `code`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--check CMD` | none | A command the harness runs when the model says it is done, in the same sandbox. The run is done only if it exits with 0. Without it nothing is checked, and the status line says so. |
+| `--net` | off | Let shell commands use the network. |
+| `--unsafe-shell` | off | Run shell commands without a sandbox. |
+
+> [!WARNING]
+> Without `--net`, macOS closes all networking for a command, `127.0.0.1` included, so tests that open a local
+> port fail there. With `--unsafe-shell` none of the shell rules hold: use it only on a project you fully trust.
+
+### Options of `resume`
+
+`resume` takes `--model`, `--allow-api-key`, `--max-turns` and `--max-tokens`. Everything else (project, mode,
+check command, report folder, network and sandbox choices) comes from the run's record and is printed first.
+`--model` is not remembered: give it again if it was not the default. Token counts continue from the earlier part;
+the turn count starts again.
+
+## Statuses and exit codes
+
+| Status | Meaning | Exit code |
+|---|---|---:|
+| `done` | The model gave an answer and the end check passed | 0 |
+| `check_failed` | The end check still failed after 3 rounds of feedback | 1 |
+| `turn_limit` | `--max-turns` was reached | 1 |
+| `token_limit` | `--max-tokens` was reached | 1 |
+| `stuck` | The same tool call returned the same result 5 times | 1 |
+| `model_error` | The model could not be reached, 3 times in a row | 1 |
+| | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login | 2 |
+
+## End checks
+
+| Mode | The run is done when |
+|---|---|
+| `explore` | The answer cites at least one `path:line` or `path:line-line` (outside code blocks), and each one is a line that exists in a file inside the project. |
+| `research` | `report.md` exists and cites at least one URL; every URL was fetched in this run; every source has a quote of at least 25 characters, on `>` lines, `> "sentence" (URL)`, and the quote is found on that page. |
+| `code` | The `--check` command exits with 0. |
+
+## Tools
+
+| Tool | Modes | What it does | Limits |
+|---|---|---|---|
+| `read` | all | Reads a text file with line numbers | 2,000 lines per call (then `offset`); 5 MB per file |
+| `list` | all | Lists a folder, or the paths that match a glob such as `**/*.py` | 500 entries |
+| `search` | all | Searches file contents with a regular expression | 200 matches |
+| `edit` | code, research | Replaces exact text in a file that was read in this run | The text must match exactly once (or `replace_all`) |
+| `write` | code, research | Creates a file, or replaces one that was read in this run | Only in the folders the mode may write |
+| `shell` | code | Runs a command in the sandbox | 120 s by default, 600 s at most; 30,000 characters of output |
+| `web_search` | research | Searches the web | 10 results |
+| `web_fetch` | research | Fetches a page as text; `find` returns only the parts around a phrase | 16,000 characters per call; 2 MB and 60 s per page; 5 redirects |
+| `spawn` | all (main agent) | Gives one part of the task to a sub-agent with a fresh conversation | The sub-agent can only read (and use the web in research); 20 turns |
+
+A tool result longer than 20,000 characters is saved in the run folder and replaced by its first and last 2,000
+characters and the file's name.
+
+## Settings for use from Python
+
+`Config` holds the settings of a run. The command line sets some of them; from Python you can set all of them.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `mode` | `"explore"` | `"explore"`, `"research"` or `"code"` |
+| `max_turns` | 50 | As `--max-turns` |
+| `max_tokens` | 3,000,000 | As `--max-tokens` |
+| `window` | 150,000 | Tokens the conversation may use. At 80% of it, old tool results are left out; if that is not enough, older turns are summarised. |
+| `check_rounds` | 3 | How often a failed end check sends the model back |
+| `model_retries` | 2 | Extra tries after a failed model call |
+| `parallel` | 4 | Tool calls of one turn run at the same time when all of them only read |
+| `sub_turns` | 20 | Turn limit of each sub-agent |
+| `same_call_limit` | 5 | The same call with the same result this many times ends the run as `stuck` |
+| `check` | `""` | As `--check` |
+| `report_dir` | `""` | As `--out`; empty means `<dir>/reports/<run>` |
+| `read_workspace` | `False` | As `--read-workspace` |
+| `net` | `False` | As `--net` |
+| `unsafe_shell` | `False` | As `--unsafe-shell` |
+| `options` | `{}` | Extra settings for the tools, mainly for tests |
+
+```python
+from agent_harness import Agent, Config
+from agent_harness.claude_sdk import ClaudeSDKModel
+
+agent = Agent(ClaudeSDKModel(), "path/to/project", Config(mode="code", check="pytest -q"))
+result = agent.run("Make the failing test pass")
+print(result.status, result.answer, result.usage.seconds, result.usage.cost_usd, result.changed)
+```
+
+`result.usage` holds `model_calls`, `tool_calls`, `input_tokens`, `output_tokens`, `compactions`, `seconds` and
+`cost_usd`. `agent.steer("...")` adds a message to a run in progress. `Agent.resume(model, run_dir).resume_run()`
+continues a stopped run.
+
+Any object with a `complete(system, messages, tools)` method that returns a `Reply` is a model.
+
+## Scripted model
+
+`--model fake:script.json` answers from a JSON list, one entry per model call, in order. An entry is a text (a final
+answer) or an object with tool calls:
+
+<!-- file: examples/quickstart/script.json -->
+```json
+[
+  {"text": "I look for the discount.", "tool_calls": [{"name": "search", "args": {"pattern": "discount"}}]},
+  "The discount is applied in total(), at shop/cart.py:40.",
+  {"text": "Line 40 does not exist. I read the file.", "tool_calls": [{"name": "read", "args": {"path": "shop/cart.py"}}]},
+  "The discount is applied in total(), at shop/cart.py:7. It takes discount_percent off as a flat amount, not a percentage, which is why the test at tests/test_cart.py:12 fails."
+]
+```
+
+## The run folder
+
+```text
+<dir>/.harness/runs/<date>-<time>-<mode>/
+├── transcript.jsonl    one line per step of the main agent
+├── sub-1.jsonl         one per sub-agent
+├── outputs/            tool results too large for the conversation
+└── pages/              the text of every fetched page (for the quote check)
+```
+
+Each line of `transcript.jsonl` is one JSON object with a `type`:
+
+| `type` | When | What it holds |
+|---|---|---|
+| `start` | first line | the mode, the task, the settings |
+| `message` | every message | the message, and the run's usage so far |
+| `compaction` | the conversation was shortened | the whole new conversation |
+| `event` | `fetched`, `changed`, `check_failed`, `compacted`, `resumed`, `finished`, ... | details of the event |
+| `end` | the run stopped | the status, the answer, this agent's usage |
+
+`harness resume` rebuilds the conversation from this file. A last line cut by a crash is removed first; any other
+damaged line stops the resume with its line number.

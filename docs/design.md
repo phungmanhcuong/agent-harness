@@ -1,7 +1,14 @@
 # Design
 
 This page says what the harness does, why, and which surveyed harness each choice follows or departs from.
-The survey is in [survey.md](survey.md).
+The survey is in [survey.md](survey.md). For the options themselves, see the [reference](reference.md).
+
+**Contents:** [What a harness is](#what-a-harness-is) · [How much does the harness matter?](#how-much-does-the-harness-matter) ·
+[The loop](#the-loop) · [The model](#the-model) · [Tools](#tools) · [What the agent may do](#what-the-agent-may-do) ·
+[Known limits](#known-limits-of-these-rules) · [Web access](#web-access) ·
+[Keeping the conversation inside the window](#keeping-the-conversation-inside-the-window) · [Sub-agents](#sub-agents) ·
+[The end checks](#the-end-checks) · [The record of a run, and resuming](#the-record-of-a-run-and-resuming) ·
+[Not built](#not-built)
 
 ## What a harness is
 
@@ -153,7 +160,12 @@ Rules are enforced in code at three levels. None of them depends on the model ob
    shell tool refuses to run; `--unsafe-shell` turns that off on purpose. 8 of the 10 surveyed coding harnesses
    have no sandbox on the host and rely on asking the user or on matching the command text.
 
-**Known limits of these rules.**
+### Known limits of these rules
+
+> [!WARNING]
+> These are gaps in the rules above, not bugs waiting for a fix. Read them before running the harness on a
+> project or a web question you do not trust.
+
 - What a command prints goes to the model, and so to the model's provider, with or without `--net`.
 - Reading is wider than writing in the shell: a command can read most of the home folder. A list of well-known
   secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude` and others) is blocked; a secret stored
@@ -227,8 +239,11 @@ results page, and the `find` argument of `web_fetch`, which returns the parts of
 - **The summary request has a size limit too** (60% of the window): the task and the newest of the old
   messages go in, and a line says how many older ones did not fit.
 - **Time and cost** are counted per run, sub-agents and summaries included, and continue across a resume. The
-  cost comes from the Claude Agent SDK, which prices each call at API rates; on a Claude Code subscription it is
-  an estimate, not a bill.
+  cost comes from the Claude Agent SDK, which prices each call at API rates.
+
+> [!NOTE]
+> On a Claude Code subscription the cost shown is an estimate at API prices, not what you are billed.
+
 - **Token counts.** The size check uses 4 characters per token, corrected by the model's own count of the last
   call. Without that correction, code and JSON (2 to 3 characters per token) would overflow the window before
   the check noticed. cline learns the same factor.
