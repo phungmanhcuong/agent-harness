@@ -227,7 +227,8 @@ def test_transcript_has_every_step(ws: Path) -> None:
     a, _ = agent(ws, [calls(call("search", pattern="def")), ANSWER])
     a.run("q")
     rows = [json.loads(line) for line in (a.run_dir / "transcript.jsonl").read_text().splitlines()]
-    assert [r["type"] for r in rows] == ["start", "message", "message", "message", "message", "end"]
+    assert [r["type"] for r in rows] == ["start", "message", "message", "message", "message", "event", "end"]
+    assert rows[-2]["name"] == "finished" and rows[-2]["usage"]["model_calls"] == 2
     assert rows[0]["mode"] == "explore" and rows[-1]["status"] == "done" and rows[-1]["usage"]["model_calls"] == 2
 
 

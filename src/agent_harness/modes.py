@@ -90,6 +90,16 @@ def _refs(text: str, exists: Callable[[str], bool] | None = None) -> list[tuple[
     return out
 
 
+_TEST_NAME = re.compile(r"(^test_.*|.*_test\.\w+|.*\.(spec|test)\.\w+|conftest\.py)$")
+
+
+def looks_like_test(path: str) -> bool:
+    """Is this a test file, by its name or its folder? Used to point the user at changed tests: a check
+    command can pass because a test was changed, not because the code was fixed."""
+    parts = path.replace("\\", "/").split("/")
+    return bool(_TEST_NAME.match(parts[-1])) or any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1])
+
+
 def references(text: str) -> list[tuple[str, int]]:
     return [(path, first) for path, first, _ in _refs(text)]
 

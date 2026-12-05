@@ -67,6 +67,7 @@ class Reply:
     tool_calls: tuple[ToolCall, ...] = ()
     input_tokens: int = 0
     output_tokens: int = 0
+    cost_usd: float = 0.0   # what the call would cost at API prices, if the model says; 0 if unknown
 
 
 @dataclass
@@ -76,6 +77,8 @@ class Usage:
     output_tokens: int = 0
     tool_calls: int = 0
     compactions: int = 0
+    seconds: float = 0.0     # wall time of the run, resumed parts added
+    cost_usd: float = 0.0    # estimated, from the model's own figures; 0 if the model gives none
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property

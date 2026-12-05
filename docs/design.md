@@ -18,6 +18,29 @@ three modes, because the three uses need different rules:
 | `research` | answer a question from web sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
 | `code` | change code | only the workspace, inside a sandbox | the check command exits with 0 (without `--check`: when the model stops) |
 
+## How much does the harness matter?
+
+Less than the model, but not nothing. ShellBench (arXiv 2611.32946, version 2, 3 Dec 2026) ran 19 models in 5
+well-known harnesses on 100 everyday tasks, 84,600 attempts in all. For the 18 models run in all five harnesses:
+
+| | Median spread across models | Median spread across harnesses |
+|---|---:|---:|
+| All 18 models | 47.9 points | 8.3 points |
+| The 5 best models | 7.9 points | 9.6 points |
+
+So among weak and strong models, the model decides the score. Among the best models, which harness a model runs
+in matters as much as which model it is. The same paper found the three best models within 1.1 points of each
+other, with one of them at about one sixth of another's cost ($0.19 against $1.10 an attempt).
+
+What this harness does with that:
+- **It reports time and cost.** The status line shows the seconds a run took and, when the model gives one, its
+  estimated cost. A harness cannot raise a top model by much, but it can waste time and tokens.
+- **It says what it cannot check.** Passing the end check is not the same as doing the task safely. In
+  `code` mode the harness names any test file the agent changed, because a check can pass when a test is
+  weakened instead of the code being fixed.
+- **Test the pair, not the parts.** Results here come from one model in one harness. Before choosing, run the
+  model you want in this harness and one other on your own tasks.
+
 ## The loop
 
 ```
@@ -203,6 +226,9 @@ results page, and the `find` argument of `web_fetch`, which returns the parts of
   the last attempt itself ended there.
 - **The summary request has a size limit too** (60% of the window): the task and the newest of the old
   messages go in, and a line says how many older ones did not fit.
+- **Time and cost** are counted per run, sub-agents and summaries included, and continue across a resume. The
+  cost comes from the Claude Agent SDK, which prices each call at API rates; on a Claude Code subscription it is
+  an estimate, not a bill.
 - **Token counts.** The size check uses 4 characters per token, corrected by the model's own count of the last
   call. Without that correction, code and JSON (2 to 3 characters per token) would overflow the window before
   the check noticed. cline learns the same factor.

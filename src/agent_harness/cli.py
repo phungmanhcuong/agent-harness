@@ -10,7 +10,7 @@ from pathlib import Path
 from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
-from .modes import MODES
+from .modes import MODES, looks_like_test
 
 
 def fake_from_file(path: str) -> FakeModel:
@@ -77,11 +77,15 @@ def report(result: Result, config: Config) -> None:
     print(result.answer)
     u = result.usage
     err = sys.stderr
-    print(f"\n[{result.status}] {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens, "
+    cost = f", about ${u.cost_usd:.2f} at API prices" if u.cost_usd else ""
+    print(f"\n[{result.status}] {u.seconds:.0f} s, {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens{cost}, "
           f"{u.compactions} compactions. Run folder: {result.run_dir}", file=err)
     if config.mode == "code":
         print(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not tracked; "
               "look at the diff.", file=err)
+        tests = [f for f in result.changed if looks_like_test(f)]
+        if tests:
+            print(f"  Test files changed by the agent: {', '.join(tests)}. Read these first: the check can pass because a test changed.", file=err)
         if not config.check:
             print("  No check command was given (--check), so nothing verified this run.", file=err)
     for problem in result.problems:

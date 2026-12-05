@@ -79,7 +79,7 @@ def test_cli_explore(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str
     steps = [{"tool_calls": [{"name": "search", "args": {"pattern": "def parse_config"}}]}, ANSWER]
     assert main(["explore", "Where is parse_config?", "--dir", str(ws), "--model", script(tmp_path, steps)]) == 0
     out = capsys.readouterr()
-    assert out.out.strip() == ANSWER and "[done] 2 model calls, 1 tool calls" in out.err
+    assert out.out.strip() == ANSWER and "[done] 0 s, 2 model calls, 1 tool calls" in out.err
 
 
 def test_cli_exit_codes(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

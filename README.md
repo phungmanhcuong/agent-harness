@@ -47,8 +47,12 @@ The answer is printed to standard output. In `research` mode the checked result 
 printed answer is the model's own short summary of it. A status line goes to standard error:
 
 ```
-[done] 3 model calls, 4 tool calls, 86638 tokens, 0 compactions. Run folder: .../.harness/runs/20261205-150504-explore
+[done] 19 s, 3 model calls, 4 tool calls, 86638 tokens, about $0.05 at API prices, 0 compactions. Run folder: .../.harness/runs/20261205-150504-explore
 ```
+
+The cost is the Claude Agent SDK's estimate at API prices; on a Claude Code subscription you are not billed it.
+In `code` mode the status lines also name the files the agent changed, and any test file among them, because a
+check can pass when a test is weakened instead of the code being fixed.
 
 The exit code is 0 for `done`, 1 for any other end of a run (`check_failed`, `turn_limit`, `token_limit`,
 `stuck`, `model_error`) and 2 when the run could not start or be recorded (a wrong option, a folder that does

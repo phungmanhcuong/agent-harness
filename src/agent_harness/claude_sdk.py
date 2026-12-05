@@ -143,4 +143,6 @@ class ClaudeSDKModel:
                 raise ModelError(f"the answer is not JSON: {result.result[:200]}") from e
         reply = parse(data)
         inp, out = usage_tokens(result.usage)
-        return Reply(reply.text, reply.tool_calls, inp, out)
+        # The SDK prices the call at API rates. On a Claude Code subscription that is an estimate, not a bill.
+        cost = result.total_cost_usd if isinstance(result.total_cost_usd, (int, float)) and result.total_cost_usd >= 0 else 0.0
+        return Reply(reply.text, reply.tool_calls, inp, out, float(cost))

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 (2026-12-05)
+
+Lessons from the ShellBench paper (arXiv 2611.32946): among the best models, the harness moves the score about as
+much as the model does, and harnesses differ about 2x in time and tokens.
+
+- Each run reports its time in seconds and, when the model gives one, its estimated cost. Both continue across a
+  resume, also after a crash.
+- In `code` mode the harness names any test file the agent changed.
+- `docs/design.md` has a short section on how much the harness matters, with the paper's numbers.
+
 ## 0.1.0 (2026-12-05)
 
 First version.

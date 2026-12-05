@@ -132,6 +132,8 @@ class Agent:
         self._logged_fetched: set[str] = set()
         self._logged_changed: set[str] = set()
         self._finished: dict[str, Any] | None = None
+        self._started: float | None = None   # when the current part of the run began (time.monotonic)
+        self._before = 0.0                    # seconds taken by earlier parts of a resumed run
         self._factor = 1.0          # real tokens per estimated token, learned from the model's own counts
         self._overhead: int | None = None   # tokens every call costs besides the conversation (system text, tool descriptions)
         self._keys: dict[str, str] = {}     # tool call id -> fingerprint of the call and its full result
@@ -165,7 +167,7 @@ class Agent:
         loaded = load(run_dir / "transcript.jsonl")
         saved = dict(loaded.start.get("config", {}))
         saved.update(changes)
-        counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions")
+        counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions", "seconds", "cost_usd")
         known = {f for f in Config.__dataclass_fields__ if f != "options"}
         default = Config()
         for k, v in saved.items():   # a record can be damaged: every value must have the type its field has
@@ -194,9 +196,10 @@ class Agent:
                 continue
             loaded.fetched |= part.fetched
             for k in counted:   # every line carries the whole run's usage so far, so the largest is the latest
-                loaded.usage[k] = max(int(loaded.usage.get(k, 0)), int(part.usage.get(k, 0)))
+                loaded.usage[k] = max(loaded.usage.get(k, 0), part.usage.get(k, 0))
         for k in counted:
-            setattr(agent.usage, k, int(loaded.usage.get(k, 0)))
+            value = loaded.usage.get(k, 0)
+            setattr(agent.usage, k, float(value) if k in ("seconds", "cost_usd") else int(value))
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
         for url in loaded.fetched:
@@ -227,6 +230,8 @@ class Agent:
     # -- the loop ---------------------------------------------------------------------------
 
     def _loop(self) -> Result:
+        self._started = time.monotonic()
+        self._before = self.usage.seconds   # a resumed run adds its time to what the earlier part took
         c = self.config
         status, answer, problems = TURN_LIMIT, "", []
         check_rounds = 0
@@ -284,6 +289,8 @@ class Agent:
             problems = [f"the turn limit of {c.max_turns} was reached"]
         elif status == TOKEN_LIMIT:
             problems = [f"the token limit of {c.max_tokens} was reached"]
+        self.usage.seconds = self._elapsed()
+        self.transcript.event("finished", usage=self._snapshot())   # the final figures, where a resume reads them
         if status != DONE:   # not an accepted answer: show the latest thing the model said
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
         self.transcript.end(status, answer, {**{k: v for k, v in asdict(self.usage).items() if k != "extra"}, "tokens": self.usage.tokens})
@@ -295,12 +302,19 @@ class Agent:
         # anywhere can count on from there.
         self.transcript.message(m, self._snapshot())
 
+    def _elapsed(self) -> float:
+        """Seconds this run has taken so far, earlier parts of a resumed run included."""
+        if self._started is None:
+            return self.usage.seconds
+        return round(self._before + time.monotonic() - self._started, 3)
+
     def _snapshot(self) -> dict[str, Any]:
         """What the whole run has used so far, plus what this agent has learned about token counts.
         It goes on every line, so a run that is cut anywhere can count on from there."""
         root = self._root()
         with root._lock:
             usage: dict[str, Any] = {k: v for k, v in asdict(root.usage).items() if k != "extra"}
+        usage["seconds"] = root._elapsed()   # the time so far, so a run cut by a crash keeps it too
         if self.parent is None:
             usage["factor"] = round(self._factor, 3)
             usage["overhead"] = self._overhead or 0
@@ -329,6 +343,7 @@ class Agent:
                 a.usage.model_calls += 1
                 a.usage.input_tokens += reply.input_tokens
                 a.usage.output_tokens += reply.output_tokens
+                a.usage.cost_usd += reply.cost_usd
             a = a.parent
 
     def _ask(self) -> Reply:
@@ -343,7 +358,7 @@ class Agent:
                 continue
             size = context.size(self.messages)
             if not reply.input_tokens and not reply.output_tokens:  # a model that reports no usage
-                reply = Reply(reply.text, reply.tool_calls, size, context.size([Message("assistant", reply.text, reply.tool_calls)]))
+                reply = replace(reply, input_tokens=size, output_tokens=context.size([Message("assistant", reply.text, reply.tool_calls)]))
             elif reply.input_tokens:
                 # The 4-characters rule can be far off (code, JSON, other scripts). The model's own count says
                 # by how much. A call costs a fixed part (system text, tool descriptions) plus the conversation:
@@ -488,7 +503,7 @@ class _Counted:
     def complete(self, system: str, messages: Any, tools: Any) -> Reply:
         reply = self.agent.model.complete(system, messages, tools)
         if not reply.input_tokens and not reply.output_tokens:
-            reply = Reply(reply.text, reply.tool_calls, context.size(messages), context.tokens(reply.text))
+            reply = replace(reply, input_tokens=context.size(messages), output_tokens=context.tokens(reply.text))
         self.agent._count(reply)
         return reply
 
