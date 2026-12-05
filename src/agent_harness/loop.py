@@ -24,7 +24,7 @@ from .modes import COMMON, MODES, SUB, Mode, looks_like_test
 from .tools import ASK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params
 from .tools.plan import PLAN_TOOL
 from .tools.web import load_page
-from .transcript import Listener, Transcript, load, repair
+from .transcript import PERSON, Listener, Transcript, load, repair
 from .ui.input import visible
 from .ui.preview import preview
 from .workspace import Denied, Workspace
@@ -32,7 +32,6 @@ from .workspace import Denied, Workspace
 SMALL = 1000   # estimated tokens: below this a conversation says nothing about the token factor
 DONE, CHECK_FAILED, TURN_LIMIT, TOKEN_LIMIT, MODEL_ERROR, STUCK = "done", "check_failed", "turn_limit", "token_limit", "model_error", "stuck"
 STOPPED = "stopped"   # a person asked the run to stop; it can be resumed
-PERSON = "Message from the person: "
 
 
 @dataclass
@@ -156,6 +155,7 @@ class Agent:
         self._allowed_commands: set[str] = set()
         self._questions = 0
         self._answered_by = ""
+        self._inbox_lock = threading.Lock()
         self._task = ""
         self._check_failures: list[str] = []
         self._person_messages: list[str] = []
@@ -199,26 +199,33 @@ class Agent:
     def _read_inbox(self) -> None:
         if self.inbox is None:
             return
-        entries = self.inbox.read_new()
-        for e in entries:
-            kind = e.get("type")
-            if kind == "message" and isinstance(e.get("text"), str) and e["text"].strip():
-                with self._lock:
-                    self._steer.append(PERSON + e["text"].strip())
-            elif kind == "stop" and float(e.get("at", 0) or 0) >= self._resumed_at:
-                self._stop_requested.set()
-            elif kind == "resume":
-                if self.paused:
-                    self._resume_requested.set()
-                else:
-                    self._pause_requested.clear()     # a pause not taken yet is called off: the later wish wins
-            elif kind == "pause":
-                self._resume_requested.clear()
-                self._pause_requested.set()
-            elif kind == "answer" and isinstance(e.get("id"), str):
-                self._answers.setdefault(e["id"], []).append(e)
-        if entries:   # where reading got to, so a resumed run does not read the same entries again
-            self.transcript.event("inbox_read", offset=self.inbox.offset)
+        with self._inbox_lock:   # sub-agents read the main inbox too, from their own threads
+            entries = self.inbox.read_new()
+            texts = []
+            for e in entries:
+                kind = e.get("type")
+                fresh = float(e.get("at", 0) or 0) >= self._resumed_at   # stops and pauses from before a resume do not count
+                if kind == "message" and isinstance(e.get("text"), str) and e["text"].strip():
+                    texts.append(e["text"].strip())
+                    with self._lock:
+                        self._steer.append(PERSON + e["text"].strip())
+                elif kind == "stop" and fresh:
+                    self._stop_requested.set()
+                elif kind == "resume":
+                    if self.paused:
+                        self._resume_requested.set()
+                    else:   # a pause not taken yet is called off: the later wish wins
+                        self._pause_requested.clear()
+                        self.ctx.cancel.clear()
+                elif kind == "pause" and fresh:
+                    self._resume_requested.clear()
+                    self._pause_requested.set()
+                elif kind == "answer" and isinstance(e.get("id"), str):
+                    self._answers.setdefault(e["id"], []).append(e)
+            if entries:
+                # Where reading got to, so a resumed run does not read the same entries again; and the messages read,
+                # so a resume can still give the model any that it had not been given yet.
+                self.transcript.event("inbox_read", offset=self.inbox.offset, messages=texts)
 
     def system(self) -> str:
         role = SUB if self.parent else self.mode.prompt(self.ctx)
@@ -326,17 +333,17 @@ class Agent:
         with self._lock:
             self._questions += 1
             qid = f"q{self._questions}"
-        self.pending = {"id": qid, "kind": "question"}
         since = time.time()
-        self.transcript.event("question", id=qid, question=question)
+        self.transcript.event("question", id=qid, question=question)   # shown first ...
+        self.pending = {"id": qid, "kind": "question", "shown_at": time.time()}   # ... then open for an answer
         try:
             while True:
                 self._read_inbox()
+                if self._stop_requested.is_set():
+                    return "The person stopped the run before answering."
                 answer = self._take_answer(qid, since)
                 if answer is not None:
                     break
-                if self._stop_requested.is_set():
-                    return "The person stopped the run before answering."
                 time.sleep(0.1)
         finally:
             self.pending = None
@@ -380,6 +387,7 @@ class Agent:
         agent._finished = loaded.end
         agent._task = str(loaded.start.get("task", ""))
         agent._questions = loaded.questions
+        agent._steer.extend(PERSON + t for t in loaded.unread_messages)   # read before the run was cut, never given to the model
         agent._check_failures = list(loaded.check_failures)
         agent._person_messages = [m.text[len(PERSON):] for m in loaded.messages if m.role == "user" and m.text.startswith(PERSON)]
         if loaded.lessons_used and config.lessons != "off":   # the same notes as before, unless the person has since removed them
@@ -447,6 +455,9 @@ class Agent:
         status, answer, problems = TURN_LIMIT, "", []
         check_rounds = 0
         for _ in range(c.max_turns):
+            if self.parent is not None and self._hold_for_sub():
+                status = STOPPED
+                break
             self._read_inbox()
             self._wait_while_paused()
             self._drain_steering()
@@ -470,6 +481,10 @@ class Agent:
             if not calls:
                 answer = reply.text
                 self._read_inbox()
+                self._wait_while_paused()
+                if self._stop_requested.is_set():   # before the check, which may take long
+                    status = STOPPED
+                    break
                 if self._steer:
                     continue  # a message arrived while the model was answering: it is not done yet
                 problems = self._end_check(answer)
@@ -702,6 +717,29 @@ class Agent:
                 return e
         return None
 
+    def _hold_for_sub(self) -> bool:
+        """Between a sub-agent's steps: read the person's inbox (nobody else reads it while sub-agents run) and wait
+        while the run is paused. True if the person stopped the run."""
+        root = self._root()
+        root._read_inbox()
+        if root._pause_requested.is_set() and not root._stop_requested.is_set():
+            with root._inbox_lock:
+                if not root.paused:
+                    root.paused = True
+                    root.transcript.event("paused")
+            while root._pause_requested.is_set() and not (root._resume_requested.is_set() or root._stop_requested.is_set()):
+                time.sleep(0.1)
+                root._read_inbox()
+            with root._inbox_lock:
+                if root.paused:
+                    root.paused = False
+                    root._resume_requested.clear()
+                    root._pause_requested.clear()
+                    root.ctx.cancel.clear()
+                    if not root._stop_requested.is_set():
+                        root.transcript.event("resumed_by_person")
+        return root._stop_requested.is_set()
+
     def _held(self) -> str | None:
         """'stopped' or 'paused' when the person asked for that and the next tool call must not start."""
         a: Agent | None = self
@@ -743,17 +781,19 @@ class Agent:
         elif str(tc.args.get("command", "")) in self._allowed_commands:
             return None
         digest = hashlib.sha256(json.dumps([tc.name, tc.args], sort_keys=True, default=str).encode()).hexdigest()[:16]
-        self.pending = {"id": tc.id, "kind": kind}
+        answer: dict[str, Any] | None
         since = time.time()
-        self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=preview(self.ctx, kind, tc.args), digest=digest)
+        shown = preview(self.ctx, kind, tc.args)
+        self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=shown, digest=digest)   # shown first ...
+        self.pending = {"id": tc.id, "kind": kind, "shown_at": time.time()}   # ... then open for an answer
         try:
             while True:
                 self._read_inbox()
+                if self._stop_requested.is_set():   # a stop wins over an answer that came with it
+                    answer = {"answer": "no", "reason": "the person stopped the run"}
+                    break
                 answer = self._take_answer(tc.id, since)
                 if answer is not None:
-                    break
-                if self._stop_requested.is_set():
-                    answer = {"answer": "no", "reason": "the person stopped the run"}
                     break
                 time.sleep(0.1)
         finally:

@@ -75,6 +75,9 @@ def test_answering_an_approval_question(tmp_path: Path) -> None:
     s = Session(["code", "fix the discount", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
     s.read_until("y yes")
     assert "⏸  The agent wants to make this edit:" in s.out and "+    return round(amount * (1 - discount_percent / 100), 2)" in s.out
+    s.type("y\n")                                  # at once: it may have been meant for something else
+    s.read_until("A new question just appeared")
+    time.sleep(1)                                   # a person reads the change, then answers
     s.type("y\n")
     assert s.finish() == 0 and "→ yes" in s.out
     assert "amount * (1 - discount_percent / 100)" in (ws / "shop" / "cart.py").read_text()
@@ -84,6 +87,7 @@ def test_saying_no_with_a_reason(tmp_path: Path) -> None:
     ws, script = project(tmp_path, [READ, EDIT, "I left shop/cart.py:7 as it was."])
     s = Session(["code", "fix the discount", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
     s.read_until("y yes")
+    time.sleep(1)
     s.type("n not like this\n")
     s.finish()
     assert "→ no: not like this" in s.out and "amount - discount_percent" in (ws / "shop" / "cart.py").read_text()

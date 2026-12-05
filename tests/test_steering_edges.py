@@ -144,3 +144,188 @@ def test_pause_then_continue_sent_together_does_not_leave_the_run_paused(ws: Pat
         a.stop()
         t.join(5)
     assert not hung and result[0].status == DONE
+
+
+# -- review round 4 -------------------------------------------------------------------------------------
+
+
+def test_a_question_is_shown_before_it_can_be_answered(ws: Path) -> None:
+    box: list[Agent] = []
+    open_when_shown: list[object] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "approval_needed":
+            open_when_shown.append(box[0].pending)
+            post(box[0], {"type": "answer", "id": row["id"], "answer": "yes"})
+
+    steps: list[Reply | str] = [calls(call("read", path="src/app.py")), calls(call("edit", path="src/app.py", old="basename", new="dirname")), "Changed src/app.py:5"]
+    a = Agent(FakeModel(steps), ws, Config(mode="code", ask=True), listeners=[listen])
+    box.append(a)
+    a.run("Use dirname.")
+    assert open_when_shown == [None]
+
+
+def test_an_answer_typed_as_a_new_question_appears_is_not_taken() -> None:
+    import time as clock
+    posted: list[dict[str, Any]] = []
+    shown: list[str] = []
+    just_now = {"id": "t2-0", "kind": "edit", "shown_at": clock.time()}
+    TerminalInput(posted.append, lambda: just_now, lambda: False, shown.append).handle("y")
+    assert posted == [] and shown and "just appeared" in shown[-1]
+    earlier = {"id": "t2-0", "kind": "edit", "shown_at": clock.time() - 5}
+    TerminalInput(posted.append, lambda: earlier, lambda: False, shown.append).handle("y")
+    assert posted == [{"type": "answer", "id": "t2-0", "answer": "yes"}]
+
+
+def test_no_with_words_keeps_the_whole_sentence_as_the_reason() -> None:
+    posted: list[dict[str, Any]] = []
+    pending = {"id": "t1-0", "kind": "edit", "shown_at": 0.0}
+    TerminalInput(posted.append, lambda: pending, lambda: False, lambda s: None).handle("no need to touch docs")
+    TerminalInput(posted.append, lambda: pending, lambda: False, lambda s: None).handle("n wrong file")
+    assert [p["reason"] for p in posted] == ["no need to touch docs", "wrong file"]
+
+
+def test_a_message_read_just_before_a_crash_is_given_after_resume(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "tool_start" and row.get("id") == "t1-0":
+            post(box[0], {"type": "message", "text": "Use the helper."})
+        if row.get("name") == "tool_start" and row.get("id") == "t1-1":
+            raise KeyboardInterrupt   # the process is killed after the message was read, before the model got it
+
+    steps: list[Reply | str] = [calls(call("read", path="src/app.py"), call("edit", path="src/app.py", old="basename", new="dirname"))]
+    a = Agent(FakeModel(steps), ws, Config(mode="code"), listeners=[listen])
+    box.append(a)
+    with pytest.raises(KeyboardInterrupt):
+        a.run("Use dirname.")
+    b = Agent.resume(FakeModel(["Changed src/app.py:5"]), a.run_dir)
+    b.resume_run()
+    assert any("Use the helper." in m.text for m in b.messages if m.role == "user")
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_stop_during_the_final_answer_skips_the_check(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def final(_: object) -> Reply:
+        post(box[0], {"type": "stop"})
+        return Reply("Done.")
+
+    a = Agent(FakeModel([final]), ws, Config(mode="code", check="touch checked.txt"))
+    box.append(a)
+    assert a.run("q").status == STOPPED and not (ws / "checked.txt").exists()
+
+
+def test_a_stop_and_a_yes_together_mean_stop(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "approval_needed":
+            ib = Inbox(box[0].run_dir / "inbox.jsonl")
+            ib.post({"type": "answer", "id": row["id"], "answer": "yes"})
+            ib.post({"type": "stop"})
+
+    steps: list[Reply | str] = [calls(call("read", path="src/app.py")), calls(call("edit", path="src/app.py", old="basename", new="dirname")), "x"]
+    a = Agent(FakeModel(steps), ws, Config(mode="code", ask=True), listeners=[listen])
+    box.append(a)
+    assert a.run("Use dirname.").status == STOPPED and "basename" in (ws / "src" / "app.py").read_text()
+
+
+def test_verbose_output_shows_control_line_breaks_instead_of_splitting() -> None:
+    out = io.StringIO()
+    TerminalView(out, color=False, level="verbose")("", {"type": "message", "message": {
+        "role": "tool", "text": "one\rtwo three", "tool_call_id": "t1-0", "tool_name": "read", "is_error": False}})
+    assert "one⟨U+000D⟩two⟨U+2028⟩three" in out.getvalue()
+
+
+def test_sub_agents_stop_when_the_person_stops(ws: Path) -> None:
+    from collections.abc import Sequence
+
+    from agent_harness import Message
+
+    class Model:
+        def __init__(self) -> None:
+            self.sub_calls = 0
+            self.main: list[Reply | str] = [calls(call("spawn", task="Look at every file.")), "It is at src/app.py:4."]
+            self.agent: Agent | None = None
+
+        def complete(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
+            if not any(t["name"] == "spawn" for t in tools):          # a sub-agent
+                self.sub_calls += 1
+                if self.sub_calls == 1 and self.agent is not None:
+                    post(self.agent, {"type": "stop"})
+                return calls(call("list", path=f"src/{'x' * self.sub_calls}"))
+            step = self.main.pop(0)
+            return step if isinstance(step, Reply) else Reply(step)
+
+    m = Model()
+    a = Agent(m, ws, Config())
+    m.agent = a
+    assert a.run("Where is parse_config?").status == STOPPED
+    assert m.sub_calls <= 2
+
+
+def test_a_pause_called_off_before_it_starts_leaves_tools_working(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "tool_start" and row.get("id") == "t1-0":
+            box[0].pause()
+            box[0].ctx.cancel.set()                    # as Ctrl-C does
+            post(box[0], {"type": "resume"})           # called off before the pause began
+
+    a = Agent(FakeModel([calls(call("list")), calls(call("read", path="src/app.py")), "It is at src/app.py:4."]), ws, Config(), listeners=[listen])
+    box.append(a)
+    assert a.run("Where is parse_config?").status == DONE
+    second = [m for m in a.messages if m.role == "tool"][1]
+    assert not second.is_error
+
+
+def test_a_pause_from_before_a_resume_is_ignored(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "stopped":
+            post(box[0], {"type": "pause"})           # arrives after the run stopped; nobody reads it in this part
+
+    a = Agent(FakeModel([calls(call("list")), "x"]), ws, Config(), listeners=[listen])
+    box.append(a)
+    a.stop()
+    a.run("q")
+    b = Agent.resume(FakeModel(["It is at src/app.py:4."]), a.run_dir)
+    box[0] = b
+    result: list[Any] = []
+    t = threading.Thread(target=lambda: result.append(b.resume_run()), daemon=True)
+    t.start()
+    t.join(5)
+    hung = t.is_alive()
+    if hung:
+        b.stop()
+        t.join(5)
+    assert not hung and result[0].status == DONE
+
+
+def test_watch_follows_a_run_that_was_resumed(tmp_path: Path) -> None:
+    import json
+
+    from agent_harness.ui.terminal import follow
+    run = tmp_path / "r"
+    run.mkdir()
+    t = run / "transcript.jsonl"
+    # watch starts after the resume began: an old end line, then the resumed part
+    t.write_text(json.dumps({"type": "start", "mode": "explore", "task": "q", "config": {}}) + "\n"
+                 + json.dumps({"type": "end", "status": "stopped", "answer": "", "usage": {}}) + "\n"
+                 + json.dumps({"type": "event", "name": "resumed"}) + "\n")
+    seen: list[str] = []
+
+    def append_later() -> None:
+        import time as clock
+        clock.sleep(0.5)
+        with t.open("a") as f:
+            f.write(json.dumps({"type": "event", "name": "paused"}) + "\n")
+            f.write(json.dumps({"type": "end", "status": "done", "answer": "ok", "usage": {}}) + "\n")
+
+    threading.Thread(target=append_later, daemon=True).start()
+    follow(run, lambda label, row: seen.append(str(row.get("status") or row.get("name") or row.get("type"))), poll=0.1, timeout=5)
+    assert seen[-3:] == ["resumed", "paused", "done"]

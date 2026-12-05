@@ -8,6 +8,7 @@ that was being typed when a question appeared can never approve or refuse anythi
 from __future__ import annotations
 
 import threading
+import time
 import unicodedata
 from collections.abc import Callable
 from typing import Any, TextIO
@@ -36,6 +37,9 @@ def choices(kind: str) -> str:
     return f"   y yes · n no (or: n <your reason>) · {extra}"
 
 
+GUARD = 0.8   # seconds after a question appears during which a typed line is not taken as its answer
+
+
 class TerminalInput:
     """Turns typed lines into inbox entries. `pending()` gives the open question ({"id", "kind"}) or None."""
 
@@ -43,12 +47,22 @@ class TerminalInput:
                  paused: Callable[[], bool], show: Callable[[str], None]) -> None:
         self.post, self.pending, self.paused, self.show = post, pending, paused, show
 
+    @staticmethod
+    def _answer_word(text: str) -> bool:
+        return text.split(" ", 1)[0].lower() in ("y", "yes", "n", "no", "a", "s")
+
     def handle(self, line: str) -> None:
         text = line.strip()
         if text == "/stop":   # works at any moment, also while a question waits
             self.post({"type": "stop"})
             return
         question = self.pending()
+        if question and time.time() - float(question.get("shown_at", 0) or 0) < GUARD:
+            # It appeared as this line was typed: the line was meant for something else, so it answers nothing.
+            if text and not self._answer_word(text):
+                self.post({"type": "message", "text": text})
+            self.show("   A new question just appeared. Read it, then answer." + ("" if question.get("kind") == "question" else "\n" + choices(str(question.get("kind", "")))))
+            return
         if question and question.get("kind") == "question":
             if text:
                 self.post({"type": "answer", "id": question["id"], "answer": text})
@@ -62,7 +76,9 @@ class TerminalInput:
             if word in ("y", "yes") and not rest:
                 self.post({"type": "answer", "id": question["id"], "answer": "yes"})
             elif word in ("n", "no"):
-                self.post({"type": "answer", "id": question["id"], "answer": "no", "reason": rest.strip()})
+                # "n wrong file": the reason is "wrong file". "no need to touch docs": the whole sentence is the reason.
+                reason = rest.strip() if word == "n" else text
+                self.post({"type": "answer", "id": question["id"], "answer": "no", "reason": reason if rest.strip() else ""})
             elif word == "a" and not rest and kind in FILE_KINDS:
                 self.post({"type": "answer", "id": question["id"], "answer": "all"})
             elif word == "s" and not rest and kind == "command":

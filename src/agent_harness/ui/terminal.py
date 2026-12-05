@@ -127,7 +127,7 @@ class TerminalView:
             self._seen_task = True
         elif role == "tool" and self.level == "verbose":
             body = text if len(text) <= 2000 else text[:2000] + f"\n[... {len(text) - 2000} more characters]"
-            self._say(label, "\n".join("    " + line for line in body.splitlines()), "dim")
+            self._say(label, "\n".join("    " + line for line in visible(body).split("\n")), "dim")
         elif role == "summary":
             self._say(label, "🗜  Older steps were replaced by a summary.", "dim")
 
@@ -159,7 +159,7 @@ class TerminalView:
             head = {"edit": "⏸  The agent wants to make this edit:", "write": "⏸  The agent wants to write this file:",
                     "command": "⏸  The agent wants to run this command:"}.get(str(kind), "⏸  The agent wants to act:")
             self._say(label, head, "yellow")
-            for line in str(row.get("shown", "")).splitlines():
+            for line in visible(str(row.get("shown", ""))).split("\n"):
                 style = "green" if line.startswith("+") and not line.startswith("+++") else "red" if line.startswith("-") and not line.startswith("---") else ""
                 self._say(label, "    " + line, style)
             self._say(label, choices(str(kind)), "yellow")
@@ -217,8 +217,8 @@ def follow(run_dir: Path, view: Callable[[str, dict[str, Any]], None], poll: flo
     offsets: dict[Path, int] = {}
     rest: dict[Path, bytes] = {}
     started = time.monotonic()
+    finished = False   # the main record's last line so far is an end line (a resumed run goes on after one)
     while True:
-        finished = False
         files = [run_dir / "transcript.jsonl", *sorted(run_dir.glob("sub-*.jsonl"))]
         for f in files:
             if not f.exists():
@@ -241,8 +241,8 @@ def follow(run_dir: Path, view: Callable[[str, dict[str, Any]], None], poll: flo
                     continue
                 if isinstance(row, dict):
                     view(label, row)
-                    if not label and row.get("type") == "end":
-                        finished = True
+                    if not label:
+                        finished = row.get("type") == "end"
         if finished:
             return
         if timeout is not None and time.monotonic() - started > timeout:

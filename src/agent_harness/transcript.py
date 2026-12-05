@@ -75,7 +75,8 @@ class Loaded:
     inbox_offset: int = 0
     questions: int = 0
     lessons_used: list[str] = field(default_factory=list)
-    check_failures: list[str] = field(default_factory=list)        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
+    check_failures: list[str] = field(default_factory=list)
+    unread_messages: list[str] = field(default_factory=list)   # read from the inbox but never given to the model        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
     checkpoints_stopped: str = ""   # why snapshots stopped after the first one, if they did: later changes are not known
     undone: bool = False
@@ -124,10 +125,15 @@ def repair(path: Path) -> None:
     path.write_bytes(b"\n".join(lines) + (b"\n" if lines else b""))
 
 
+PERSON = "Message from the person: "   # how the loop gives the person's messages to the model (loop.PERSON)
+
+
 def load(path: Path) -> Loaded:
     """The run as it stood at the last line. A last line cut while being written is ignored;
     any other line that cannot be understood is a ValueError naming the line."""
     out = Loaded({}, [], None)
+    read_texts: list[str] = []
+    given_texts: list[str] = []
     lines = path.read_bytes().split(b"\n")
     while lines and not lines[-1].strip():
         lines.pop()
@@ -157,6 +163,10 @@ def load(path: Path) -> Loaded:
                 out.lessons_used = [str(i) for i in row["ids"]]
             if kind == "event" and row.get("name") == "check_failed" and isinstance(row.get("problems"), list):
                 out.check_failures.append("\n".join(str(p) for p in row["problems"]))
+            if kind == "event" and row.get("name") == "inbox_read" and isinstance(row.get("messages"), list):
+                read_texts.extend(str(x) for x in row["messages"])
+            if kind == "message" and isinstance(row.get("message"), dict) and row["message"].get("role") == "user":
+                given_texts.append(str(row["message"].get("text", "")))
             if kind == "event" and row.get("name") == "inbox_read" and isinstance(row.get("offset"), int):
                 out.inbox_offset = row["offset"]
             if kind == "event" and row.get("name") == "changed" and isinstance(row.get("files"), list):
@@ -176,4 +186,11 @@ def load(path: Path) -> Loaded:
             raise ValueError(f"{path}: line {i + 1} is damaged ({type(e).__name__}: {e})") from None
     if not out.start:
         raise ValueError(f"{path}: no start line; not a transcript")
+    # Messages read from the inbox but never given to the model (the run was cut in between): a resume gives them.
+    given = [t[len(PERSON):] for t in given_texts if t.startswith(PERSON)]
+    for text in read_texts:
+        if text in given:
+            given.remove(text)
+        else:
+            out.unread_messages.append(text)
     return out
