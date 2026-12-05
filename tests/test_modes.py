@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from agent_harness import Agent, Config, FakeModel, call, calls
+from agent_harness.loop import CHECK_FAILED, DONE
+from agent_harness.modes import references, urls
+from agent_harness.tools.shell import sandbox_kind
+
+from . import conftest
+
+sandboxed = pytest.mark.skipif(not sandbox_kind(), reason="no sandbox-exec or bwrap on this system")
+OPTS = {"allow_private_urls": True}
+
+
+def test_references_and_urls_are_found() -> None:
+    assert references("See `src/app.py:4`, (tests/test_a.py:12) and a/b-c/d_e.test.ts:7. Not 10:30 or http://e.org:80/x.") == [
+        ("src/app.py", 4), ("tests/test_a.py", 12), ("a/b-c/d_e.test.ts", 7)]
+    assert urls("A [paper](https://e.org/a_(b)), <https://f.org/x>. And https://g.org/y?q=1.") == [
+        "https://e.org/a_(b)", "https://f.org/x", "https://g.org/y?q=1"]
+
+
+def research(ws: Path, steps: list) -> tuple[Agent, FakeModel]:
+    model = FakeModel(steps)
+    return Agent(model, ws, Config(mode="research", report_dir=str(ws / "out"), options=dict(OPTS))), model
+
+
+def test_research_report_with_fetched_sources_passes(ws: Path, site: str) -> None:
+    conftest.PAGES["/paper"] = (200, "text/html", "<p>The limit is 42.</p>", {})
+    a, model = research(ws, [
+        calls(call("web_fetch", url=site + "/paper")),
+        calls(call("write", path="out/report.md", content=f"The limit is 42 ({site}/paper).\n")),
+        "Report written: the limit is 42.",
+    ])
+    r = a.run("What is the limit?")
+    assert r.status == DONE and (ws / "out" / "report.md").read_text().startswith("The limit is 42")
+    assert {t["name"] for t in model.calls[0][2]} == {"read", "list", "search", "web_search", "web_fetch", "write", "edit", "spawn"}
+    assert "out/report.md" in model.calls[0][0]
+
+
+def test_research_citing_a_page_that_was_never_fetched_is_sent_back(ws: Path, site: str) -> None:
+    conftest.PAGES["/paper"] = (200, "text/html", "<p>The limit is 42.</p>", {})
+    a, model = research(ws, [
+        calls(call("write", path="out/report.md", content=f"The limit is 42 ({site}/paper) and 43 (https://made-up.example/x).\n")),
+        "Done.",
+        calls(call("web_fetch", url=site + "/paper"), call("read", path="out/report.md")),
+        calls(call("edit", path="out/report.md", old=" and 43 (https://made-up.example/x)", new="")),
+        "Done, one claim removed.",
+    ])
+    r = a.run("What is the limit?")
+    assert r.status == DONE
+    feedback = model.calls[2][1][-1].text
+    assert f"never fetched in this run: {site}/paper" in feedback and "never fetched in this run: https://made-up.example/x" in feedback
+
+
+def test_research_without_a_report_or_without_sources_fails(ws: Path) -> None:
+    a, _ = research(ws, ["Done."] * 4)
+    r = a.run("q")
+    assert r.status == CHECK_FAILED and "There is no report at out/report.md" in r.problems[0]
+    a, _ = research(ws, [calls(call("write", path="out/report.md", content="I think it is 42.")), *["Done."] * 4])
+    assert "cites no URL" in a.run("q").problems[0]
+
+
+def test_research_cannot_write_outside_the_report_folder_or_run_commands(ws: Path) -> None:
+    a, model = research(ws, [calls(call("write", path="src/app.py", content="x"), call("write", path="notes.md", content="x"),
+                                   call("shell", command="echo x > y"), call("read", path="src/app.py")),
+                                  calls(call("edit", path="src/app.py", old="os", new="sys")), *["Done."] * 4])
+    before = (ws / "src" / "app.py").read_text()
+    a.run("q")
+    results = [m.text for m in model.calls[1][1] if m.role == "tool"]
+    assert results[0].startswith("ERROR: not writable in this mode: src/app.py (writes are allowed in: out)")
+    assert results[1].startswith("ERROR: not writable") and "no tool named 'shell'" in results[2]
+    assert model.calls[2][1][-1].text.startswith("ERROR: not writable in this mode: src/app.py")
+    assert (ws / "src" / "app.py").read_text() == before and not (ws / "notes.md").exists() and not (ws / "y").exists()
+
+
+def test_pages_fetched_by_a_sub_agent_may_be_cited_by_the_parent(ws: Path, site: str) -> None:
+    conftest.PAGES["/paper"] = (200, "text/plain", "The limit is 42.", {})
+    a, model = research(ws, [
+        calls(call("spawn", task=f"Fetch {site}/paper and report the limit with its URL.")),
+        calls(call("web_fetch", url=site + "/paper")),
+        f"The limit is 42 ({site}/paper).",
+        calls(call("write", path="out/report.md", content=f"The limit is 42 ({site}/paper).")),
+        "Done.",
+    ])
+    assert a.run("q").status == DONE
+    assert {t["name"] for t in model.calls[1][2]} == {"read", "list", "search", "web_search", "web_fetch"}
+
+
+def code(ws: Path, steps: list, **cfg: object) -> tuple[Agent, FakeModel]:
+    model = FakeModel(steps)
+    return Agent(model, ws, Config(mode="code", **cfg)), model  # type: ignore[arg-type]
+
+
+FIX = [calls(call("read", path="src/app.py")), calls(call("edit", path="src/app.py", old="basename", new="dirname"))]
+CHECK = "grep -q dirname src/app.py"
+
+
+@sandboxed
+def test_code_run_is_done_only_when_the_check_passes(ws: Path) -> None:
+    a, model = code(ws, ["I fixed it.", *FIX, "Changed src/app.py:5 to use dirname."], check=CHECK)
+    r = a.run("Use dirname.")
+    assert r.status == DONE and r.usage.model_calls == 4
+    assert "The check command `grep -q dirname src/app.py` ended with exit code 1" in model.calls[1][1][-1].text
+    assert f"the harness runs `{CHECK}`" in model.calls[0][0]
+
+
+@sandboxed
+def test_code_check_that_never_passes(ws: Path) -> None:
+    a, _ = code(ws, ["Done."] * 3, check="echo FAILED-TEST-OUTPUT; exit 1", check_rounds=2)
+    r = a.run("q")
+    assert r.status == CHECK_FAILED and "FAILED-TEST-OUTPUT" in r.problems[0]
+
+
+@sandboxed
+def test_code_mode_shell_cannot_leave_the_workspace(ws: Path) -> None:
+    target = ws.parent / "evil.txt"
+    a, model = code(ws, [calls(call("shell", command=f"echo x > '{target}'"), call("write", path=str(target), content="x"),
+                               call("shell", command="echo ok > inside.txt && cat inside.txt")), "Wrote inside.txt, see src/app.py:1"])
+    assert a.run("q").status == DONE
+    results = [m for m in model.calls[1][1] if m.role == "tool"]
+    assert results[0].is_error and results[1].text.startswith("ERROR: not writable in this mode") and results[2].text == "ok\n"
+    assert not target.exists() and (ws / "inside.txt").exists()
+
+
+def test_code_without_a_check_command_has_no_end_check(ws: Path) -> None:
+    a, model = code(ws, ["Nothing to do."])
+    assert a.run("q").status == DONE and "The task is done only when" not in model.calls[0][0]

@@ -1,0 +1,81 @@
+"""Tools: what the model can ask the harness to do."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from ..workspace import Workspace
+
+if TYPE_CHECKING:
+    from ..loop import Agent
+
+# kind decides two things: which modes may use the tool, and whether calls of one turn may run together.
+READ, WRITE, SHELL, WEB, SPAWN = "read", "write", "shell", "web", "spawn"
+PARALLEL_KINDS = frozenset({READ, WEB, SPAWN})
+
+
+class ToolError(Exception):
+    """A tool could not do what was asked. The text goes back to the model as an error result."""
+
+
+@dataclass
+class Context:
+    """What a tool gets besides its arguments."""
+
+    workspace: Workspace
+    agent: Agent | None = None
+    # path -> (mtime_ns, size) at the last read or write by this run; edit needs it.
+    seen: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # URLs that web_fetch really got, for the research end check.
+    fetched: set[str] = field(default_factory=set)
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    kind: str
+    description: str
+    parameters: dict[str, Any]
+    run: Callable[[Context, dict[str, Any]], str]
+
+    def spec(self) -> dict[str, Any]:
+        return {"name": self.name, "description": self.description, "parameters": self.parameters}
+
+
+_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "array": (list,),
+    "object": (dict,),
+}
+
+
+def check_args(tool: Tool, args: dict[str, Any]) -> None:
+    """Required names, no unknown names, simple types. Models do send wrong arguments."""
+    props: dict[str, Any] = tool.parameters.get("properties", {})
+    for name in tool.parameters.get("required", []):
+        if name not in args:
+            raise ToolError(f"{tool.name}: missing argument '{name}'")
+    for name, value in args.items():
+        if name not in props:
+            raise ToolError(f"{tool.name}: unknown argument '{name}' (known: {', '.join(sorted(props))})")
+        want = props[name].get("type")
+        ok = _TYPES.get(want, (object,))
+        if isinstance(value, bool) and want in ("integer", "number"):
+            raise ToolError(f"{tool.name}: '{name}' must be a {want}")
+        if not isinstance(value, ok):
+            raise ToolError(f"{tool.name}: '{name}' must be a {want}")
+
+
+def params(required: tuple[str, ...] = (), **props: tuple[str, str]) -> dict[str, Any]:
+    """params(("path",), path=("string", "File to read"))"""
+    return {
+        "type": "object",
+        "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()},
+        "required": list(required),
+    }

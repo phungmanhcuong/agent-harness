@@ -1,0 +1,9 @@
+__pycache__/
+.venv/
+.harness/
+reports/
+.coverage
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+dist/

@@ -1,0 +1,193 @@
+"""File tools: read, list, search, edit, write."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from ..workspace import Denied
+from . import READ, WRITE, Context, Tool, ToolError, params
+
+MAX_LINES = 2000
+MAX_LINE_CHARS = 2000
+MAX_FILE_BYTES = 5_000_000
+MAX_MATCHES = 200
+MAX_ENTRIES = 500
+SKIP_DIRS = frozenset({".git", ".harness", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache"})
+
+
+def _text(full: Path, shown: str) -> str:
+    if not full.is_file():
+        raise ToolError(f"not a file: {shown}")
+    if full.stat().st_size > MAX_FILE_BYTES:
+        raise ToolError(f"file is larger than {MAX_FILE_BYTES} bytes: {shown}")
+    data = full.read_bytes()
+    if b"\x00" in data[:8192]:
+        raise ToolError(f"binary file: {shown}")
+    return data.decode("utf-8", errors="replace")
+
+
+def _stamp(full: Path) -> tuple[int, int]:
+    st = full.stat()
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _read(ctx: Context, a: dict[str, Any]) -> str:
+    full = ctx.workspace.readable(a["path"])
+    shown = ctx.workspace.show(full)
+    lines = _text(full, shown).splitlines()
+    offset = max(1, int(a.get("offset", 1)))
+    limit = min(MAX_LINES, max(1, int(a.get("limit", MAX_LINES))))
+    part = lines[offset - 1 : offset - 1 + limit]
+    ctx.seen[str(full)] = _stamp(full)
+    if not lines:
+        return f"{shown}: empty file"
+    if not part:
+        raise ToolError(f"{shown} has {len(lines)} lines; offset {offset} is past the end")
+    out = [f"{offset + i}\t{line[:MAX_LINE_CHARS]}" for i, line in enumerate(part)]
+    last = offset + len(part) - 1
+    if last < len(lines):
+        out.append(f"[lines {offset}-{last} of {len(lines)}; read more with offset={last + 1}]")
+    return "\n".join(out)
+
+
+def _walk(root: Path) -> Any:
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            yield Path(folder) / name
+
+
+def _list(ctx: Context, a: dict[str, Any]) -> str:
+    full = ctx.workspace.readable(a.get("path", "."))
+    if not full.is_dir():
+        raise ToolError(f"not a folder: {ctx.workspace.show(full)}")
+    pattern = a.get("glob", "")
+    out: list[str] = []
+    if pattern:
+        found = sorted(p for p in full.glob(pattern) if not (set(p.relative_to(full).parts) & SKIP_DIRS))
+        for p in found:
+            # glob can follow a symlink out of the workspace; show only what read would accept.
+            try:
+                ctx.workspace.readable(str(p))
+            except Denied:
+                continue
+            out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
+    else:
+        for p in sorted(full.iterdir()):
+            out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
+    if not out:
+        return "no entries"
+    more = f"\n[{len(out) - MAX_ENTRIES} more not shown; narrow the glob]" if len(out) > MAX_ENTRIES else ""
+    return "\n".join(out[:MAX_ENTRIES]) + more
+
+
+def _search(ctx: Context, a: dict[str, Any]) -> str:
+    try:
+        rx = re.compile(a["pattern"], re.IGNORECASE if a.get("ignore_case") else 0)
+    except re.error as e:
+        raise ToolError(f"bad regular expression: {e}") from e
+    start = ctx.workspace.readable(a.get("path", "."))
+    glob = a.get("glob", "")
+    files = [start] if start.is_file() else _walk(start)
+    hits: list[str] = []
+    for f in files:
+        if glob and not f.match(glob):
+            continue
+        try:
+            if ctx.workspace.readable(str(f)) != f or f.stat().st_size > MAX_FILE_BYTES:
+                continue  # a symlink (its target is searched where it really is), or too large
+            data = f.read_bytes()
+        except (OSError, Denied):
+            continue
+        if b"\x00" in data[:8192]:
+            continue
+        for n, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+            if rx.search(line):
+                hits.append(f"{ctx.workspace.show(f)}:{n}: {line.strip()[:300]}")
+                if len(hits) > MAX_MATCHES:
+                    return "\n".join(hits[:MAX_MATCHES]) + f"\n[more than {MAX_MATCHES} matches; narrow the pattern, path or glob]"
+    return "\n".join(hits) if hits else "no matches"
+
+
+def _must_be_current(ctx: Context, full: Path, shown: str) -> None:
+    known = ctx.seen.get(str(full))
+    if known is None:
+        raise ToolError(f"read {shown} before changing it")
+    if known != _stamp(full):
+        raise ToolError(f"{shown} changed since it was read; read it again")
+
+
+def _edit(ctx: Context, a: dict[str, Any]) -> str:
+    full = ctx.workspace.writable(a["path"])
+    shown = ctx.workspace.show(full)
+    old, new = a["old"], a["new"]
+    if old == new:
+        raise ToolError("old and new are the same")
+    if not old:
+        raise ToolError("old must not be empty; use write to create a file")
+    _text(full, shown)  # the file checks: exists, size, not binary
+    try:
+        text = full.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ToolError(f"{shown} is not UTF-8 text; edit would damage it") from e
+    _must_be_current(ctx, full, shown)
+    count = text.count(old)
+    if count == 0:
+        raise ToolError(f"old text not found in {shown}; it must match exactly, with its whitespace")
+    if count > 1 and not a.get("replace_all"):
+        raise ToolError(f"old text is found {count} times in {shown}; add lines around it to make it unique, or set replace_all")
+    full.write_bytes((text.replace(old, new) if a.get("replace_all") else text.replace(old, new, 1)).encode("utf-8"))
+    ctx.seen[str(full)] = _stamp(full)
+    return f"edited {shown}: {count if a.get('replace_all') else 1} replacement(s)"
+
+
+def _write(ctx: Context, a: dict[str, Any]) -> str:
+    full = ctx.workspace.writable(a["path"])
+    shown = ctx.workspace.show(full)
+    if full.is_dir():
+        raise ToolError(f"is a folder: {shown}")
+    existed = full.exists()
+    if existed:
+        _must_be_current(ctx, full, shown)
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_bytes(a["content"].encode("utf-8"))
+    ctx.seen[str(full)] = _stamp(full)
+    return f"{'replaced' if existed else 'created'} {shown} ({len(a['content'].splitlines())} lines)"
+
+
+READ_TOOL = Tool(
+    "read", READ,
+    f"Read a text file with line numbers. At most {MAX_LINES} lines per call; use offset and limit for more.",
+    params(("path",), path=("string", "File path, relative to the workspace"),
+           offset=("integer", "First line to read, from 1"), limit=("integer", "Number of lines")),
+    _read,
+)
+LIST_TOOL = Tool(
+    "list", READ,
+    "List a folder, or the paths under it that match a glob such as '**/*.py'.",
+    params((), path=("string", "Folder, default the workspace"), glob=("string", "Glob pattern, optional")),
+    _list,
+)
+SEARCH_TOOL = Tool(
+    "search", READ,
+    f"Search file contents with a Python regular expression. Returns path:line: text, at most {MAX_MATCHES} matches.",
+    params(("pattern",), pattern=("string", "Regular expression"), path=("string", "File or folder, default the workspace"),
+           glob=("string", "Only files matching this glob, such as '*.py'"), ignore_case=("boolean", "Ignore case")),
+    _search,
+)
+EDIT_TOOL = Tool(
+    "edit", WRITE,
+    "Replace exact text in a file that was read in this run. old must match exactly once, unless replace_all is set.",
+    params(("path", "old", "new"), path=("string", "File path"), old=("string", "Exact text to replace"),
+           new=("string", "Replacement text"), replace_all=("boolean", "Replace every match")),
+    _edit,
+)
+WRITE_TOOL = Tool(
+    "write", WRITE,
+    "Create a file, or replace a file that was read in this run, with the given content.",
+    params(("path", "content"), path=("string", "File path"), content=("string", "Full new content")),
+    _write,
+)

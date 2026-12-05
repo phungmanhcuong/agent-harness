@@ -1,0 +1,375 @@
+"""The agent loop: ask the model, run the tools it asks for, repeat until it answers and the end check passes."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import context
+from .messages import Message, Reply, ToolCall, Usage
+from .model import Model, ModelError
+from .modes import COMMON, MODES, SUB, Mode
+from .tools import PARALLEL_KINDS, SPAWN, Context, Tool, ToolError, check_args, params
+from .transcript import Transcript, load
+from .workspace import Denied, Workspace
+
+DONE, CHECK_FAILED, TURN_LIMIT, TOKEN_LIMIT, MODEL_ERROR, STUCK = "done", "check_failed", "turn_limit", "token_limit", "model_error", "stuck"
+
+
+@dataclass
+class Config:
+    mode: str = "explore"
+    max_turns: int = 50
+    max_tokens: int = 3_000_000      # all model calls of the run together, sub-agents included
+    window: int = 150_000            # the share of the model's window the conversation may use
+    check_rounds: int = 3            # how often a failed end check sends the model back to work
+    model_retries: int = 2
+    parallel: int = 4
+    sub_turns: int = 20
+    same_call_limit: int = 5         # the same tool calls this many turns in a row: stop
+    check: str = ""                  # code mode: a command that must exit with 0
+    report_dir: str = ""             # research mode: where the report goes
+    net: bool = False
+    unsafe_shell: bool = False
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Result:
+    status: str
+    answer: str
+    usage: Usage
+    run_dir: Path
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.status == DONE
+
+
+def new_run_dir(root: Path, mode: str) -> Path:
+    base = root / ".harness" / "runs"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for n in range(1000):
+        d = base / f"{stamp}-{mode}{f'-{n}' if n else ''}"
+        try:
+            d.mkdir(parents=True)
+            return d
+        except FileExistsError:
+            continue
+    raise RuntimeError("cannot create a run folder")
+
+
+class Agent:
+    def __init__(
+        self, model: Model, root: Path | str, config: Config | None = None, *,
+        run_dir: Path | None = None, _parent: Agent | None = None, _tools: tuple[Tool, ...] | None = None,
+        _name: str = "transcript",
+    ) -> None:
+        self.model = model
+        self.config = config or Config()
+        if self.config.mode not in MODES:
+            raise ValueError(f"unknown mode '{self.config.mode}' (modes: {', '.join(MODES)})")
+        self.mode: Mode = MODES[self.config.mode]
+        self.parent = _parent
+        root = Path(root)
+        if not root.is_dir():
+            raise ValueError(f"workspace is not a folder: {root}")
+        self.run_dir: Path = run_dir or (_parent.run_dir if _parent else new_run_dir(root.resolve(), self.mode.name))
+        c = self.config
+        if self.mode.name == "research" and not c.report_dir:
+            c.report_dir = str(Path(root).resolve() / "reports" / self.run_dir.name)
+        write_roots: tuple[Path | str, ...] = ()
+        if _parent is None:
+            if self.mode.name == "code":
+                write_roots = (root,)
+            elif self.mode.name == "research":
+                write_roots = (c.report_dir,)
+            if self.mode.name == "research":
+                Path(c.report_dir).mkdir(parents=True, exist_ok=True)
+        self.ctx = Context(
+            Workspace.make(root, write_roots, self.run_dir), agent=self,
+            options={**c.options, "check": c.check, "report_dir": c.report_dir, "net": c.net, "unsafe_shell": c.unsafe_shell},
+        )
+        base = _tools if _tools is not None else (*self.mode.tools, SPAWN_TOOL)
+        self.tools: dict[str, Tool] = {t.name: t for t in base}
+        self.transcript = Transcript(self.run_dir / f"{_name}.jsonl")
+        self.usage = Usage()
+        self.messages: list[Message] = []
+        self._steer: deque[str] = deque()
+        self._lock = threading.Lock()
+        self._subs = 0
+        self._logged_fetched: set[str] = set()
+        self._finished: dict[str, Any] | None = None
+
+    # -- public -----------------------------------------------------------------------------
+
+    def steer(self, text: str) -> None:
+        """Add a user message to a run in progress. It is read before the next model call."""
+        with self._lock:
+            self._steer.append(text)
+
+    def system(self) -> str:
+        role = SUB if self.parent else self.mode.prompt(self.ctx)
+        return f"{COMMON}\n\n{role}\n\nWorkspace: {self.ctx.workspace.root}"
+
+    def run(self, task: str) -> Result:
+        if not task.strip():
+            raise ValueError("the task is empty")
+        cfg = {k: v for k, v in asdict(self.config).items() if k != "options"}
+        self.transcript.start(self.mode.name, task, cfg)
+        self._add(Message("user", task))
+        return self._loop()
+
+    @classmethod
+    def resume(cls, model: Model, run_dir: Path | str, **changes: Any) -> Agent:
+        """An agent that continues the run recorded in run_dir. Call .resume_run() on it."""
+        run_dir = Path(run_dir).resolve()
+        loaded = load(run_dir / "transcript.jsonl")
+        saved = dict(loaded.start.get("config", {}))
+        saved.update(changes)
+        known = {f for f in Config.__dataclass_fields__ if f != "options"}
+        config = Config(**{k: v for k, v in saved.items() if k in known})
+        root = run_dir.parents[2]  # <root>/.harness/runs/<run>
+        agent = cls(model, root, config, run_dir=run_dir)
+        agent.messages = list(loaded.messages)
+        agent.ctx.fetched |= loaded.fetched
+        agent._logged_fetched |= loaded.fetched
+        agent._finished = loaded.end
+        return agent
+
+    def resume_run(self) -> Result:
+        end = self._finished
+        if end is not None and end.get("status") == DONE:
+            raise ValueError("this run already finished with status done; start a new run instead")
+        if not self.messages:
+            raise ValueError("the transcript has no message to continue from")
+        # Tool calls that were asked for but have no result were cut off. They are not run again:
+        # the harness cannot know how far a command or an edit got.
+        answered = {m.tool_call_id for m in self.messages if m.role == "tool"}
+        last_calls = next((m for m in reversed(self.messages) if m.role == "assistant"), None)
+        if last_calls is not None:
+            for c in last_calls.tool_calls:
+                if c.id not in answered:
+                    self._add(Message("tool", "ERROR: the run was interrupted before this call finished. It may have run partly. Check the state before repeating it.",
+                                      tool_call_id=c.id, tool_name=c.name, is_error=True))
+        self.transcript.event("resumed")
+        self._add(Message("user", "The run was interrupted and has now resumed. Files read earlier must be read again before they are changed. Continue the task."))
+        return self._loop()
+
+    # -- the loop ---------------------------------------------------------------------------
+
+    def _loop(self) -> Result:
+        c = self.config
+        status, answer, problems = TURN_LIMIT, "", []
+        check_rounds = 0
+        same, last_sig = 0, ""
+        for _ in range(c.max_turns):
+            self._drain_steering()
+            if self._total_tokens() >= c.max_tokens:
+                status = TOKEN_LIMIT
+                break
+            self._maybe_compact()
+            try:
+                reply = self._ask()
+            except ModelError as e:
+                status, problems = MODEL_ERROR, [str(e)]
+                break
+            calls = tuple(ToolCall(f"t{self.usage.model_calls}-{i}", tc.name, tc.args) for i, tc in enumerate(reply.tool_calls))
+            self._add(Message("assistant", reply.text, calls))
+            if not calls:
+                answer = reply.text
+                if self._steer:
+                    continue  # a message arrived while the model was answering: it is not done yet
+                problems = self._end_check(answer)
+                if not problems:
+                    status = DONE
+                    break
+                if check_rounds >= c.check_rounds:
+                    status = CHECK_FAILED
+                    break
+                check_rounds += 1
+                self.transcript.event("check_failed", round=check_rounds, problems=problems)
+                self._add(Message("user", "The harness checked your answer and found problems. Fix them, then give the final answer again.\n- " + "\n- ".join(problems)))
+                continue
+            sig = json.dumps([[tc.name, tc.args] for tc in calls], sort_keys=True, default=str)
+            same = same + 1 if sig == last_sig else 1
+            last_sig = sig
+            if same >= c.same_call_limit:
+                status, problems = STUCK, [f"the same tool calls were asked for {same} turns in a row"]
+                break
+            results = self._run_tools(calls)
+            if same >= 3:
+                results[-1] = Message("tool", results[-1].text + f"\n[harness: these are the same calls as in the last {same - 1} turn(s), with the same arguments. Do something different, or give your answer.]",
+                                      tool_call_id=results[-1].tool_call_id, tool_name=results[-1].tool_name, is_error=results[-1].is_error)
+            for m in results:
+                self._add(m)
+            self._log_fetched()
+        if status == TURN_LIMIT:
+            problems = [f"the turn limit of {c.max_turns} was reached"]
+        if status != DONE and not answer:
+            answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
+        self.transcript.end(status, answer, {**asdict(self.usage), "tokens": self.usage.tokens})
+        return Result(status, answer, self.usage, self.run_dir, problems)
+
+    def _add(self, m: Message) -> None:
+        self.messages.append(m)
+        self.transcript.message(m)
+
+    def _drain_steering(self) -> None:
+        with self._lock:
+            pending = list(self._steer)
+            self._steer.clear()
+        for text in pending:
+            self._add(Message("user", text))
+
+    def _root(self) -> Agent:
+        a = self
+        while a.parent is not None:
+            a = a.parent
+        return a
+
+    def _total_tokens(self) -> int:
+        return self._root().usage.tokens
+
+    def _count(self, reply: Reply) -> None:
+        a: Agent | None = self
+        while a is not None:  # a sub-agent's tokens also count for every agent above it
+            with a._lock:
+                a.usage.model_calls += 1
+                a.usage.input_tokens += reply.input_tokens
+                a.usage.output_tokens += reply.output_tokens
+            a = a.parent
+
+    def _ask(self) -> Reply:
+        specs = [t.spec() for t in self.tools.values()]
+        error: ModelError | None = None
+        for attempt in range(self.config.model_retries + 1):
+            try:
+                reply = self.model.complete(self.system(), list(self.messages), specs)
+            except ModelError as e:
+                error = e
+                self.transcript.event("model_error", attempt=attempt + 1, error=str(e))
+                continue
+            if not reply.input_tokens and not reply.output_tokens:  # a model that reports no usage
+                reply = Reply(reply.text, reply.tool_calls, context.size(self.messages), context.tokens(reply.text))
+            self._count(reply)
+            return reply
+        assert error is not None
+        raise error
+
+    def _maybe_compact(self) -> None:
+        c = self.config
+        if context.size(self.messages) <= c.window * context.COMPACT_AT:
+            return
+        try:
+            shorter = context.compact(self.messages, _Counted(self), c.window)
+        except ModelError as e:
+            self.transcript.event("compaction_failed", error=str(e))
+            return
+        if shorter is None or context.size(shorter) >= context.size(self.messages):
+            return
+        self.messages = shorter
+        self.usage.compactions += 1
+        self.transcript.compaction(shorter)
+
+    def _end_check(self, answer: str) -> list[str]:
+        if self.parent is not None:
+            return [] if answer.strip() else ["The answer is empty."]
+        if not answer.strip():
+            return ["The answer is empty."]
+        return self.mode.end_check(self.ctx, answer)
+
+    def _log_fetched(self) -> None:
+        new = self.ctx.fetched - self._logged_fetched
+        if new:
+            self._logged_fetched |= new
+            self.transcript.event("fetched", urls=sorted(new))
+
+    # -- tools ------------------------------------------------------------------------------
+
+    def _run_tools(self, calls: tuple[ToolCall, ...]) -> list[Message]:
+        together = len(calls) > 1 and all(tc.name in self.tools and self.tools[tc.name].kind in PARALLEL_KINDS for tc in calls)
+        if together:
+            with ThreadPoolExecutor(max_workers=max(1, self.config.parallel)) as pool:
+                return list(pool.map(self._run_tool, calls))
+        return [self._run_tool(tc) for tc in calls]
+
+    def _run_tool(self, tc: ToolCall) -> Message:
+        with self._lock:
+            self.usage.tool_calls += 1
+        tool = self.tools.get(tc.name)
+        error = True
+        if tool is None:
+            text = f"no tool named '{tc.name}' in {self.mode.name} mode (tools: {', '.join(self.tools)})"
+        else:
+            try:
+                check_args(tool, tc.args)
+                text = tool.run(self.ctx, tc.args)
+                error = False
+            except (ToolError, Denied) as e:
+                text = str(e)
+            except Exception as e:
+                text = f"{type(e).__name__}: {e}"
+        if error:
+            text = "ERROR: " + text
+        text = context.spill(text, self.run_dir / "outputs", f"{tc.id}-{tc.name}.txt",
+                             self.ctx.workspace.show(self.run_dir / "outputs" / f"{tc.id}-{tc.name}.txt"))
+        return Message("tool", text, tool_call_id=tc.id, tool_name=tc.name, is_error=error)
+
+    def spawn(self, task: str) -> str:
+        """Run a sub-agent on one part of the task. It starts with a fresh conversation and cannot write, run commands or spawn."""
+        with self._lock:
+            self._subs += 1
+            n = self._subs
+        tools = tuple(t for t in self.tools.values() if t.kind in PARALLEL_KINDS and t.kind != SPAWN)
+        config = Config(mode=self.mode.name, max_turns=self.config.sub_turns, max_tokens=self.config.max_tokens,
+                        window=self.config.window, model_retries=self.config.model_retries, parallel=self.config.parallel,
+                        report_dir=self.config.report_dir, options=dict(self.config.options))
+        child = Agent(self.model, self.ctx.workspace.root, config, _parent=self, _tools=tools, _name=f"sub-{n}")
+        result = child.run(task)
+        with self._lock:
+            self.ctx.fetched |= child.ctx.fetched  # the pages were really fetched, so the parent may cite them
+            self.usage.tool_calls += child.usage.tool_calls
+        if result.status != DONE:
+            return f"[sub-agent {n} stopped early: {result.status}. What it had so far:]\n{result.answer or '(nothing)'}"
+        return result.answer
+
+
+class _Counted:
+    """The agent's model, with the tokens of the call added to the run's usage."""
+
+    def __init__(self, agent: Agent) -> None:
+        self.agent = agent
+
+    def complete(self, system: str, messages: Any, tools: Any) -> Reply:
+        reply = self.agent.model.complete(system, messages, tools)
+        if not reply.input_tokens and not reply.output_tokens:
+            reply = Reply(reply.text, reply.tool_calls, context.size(messages), context.tokens(reply.text))
+        self.agent._count(reply)
+        return reply
+
+
+def _spawn(ctx: Context, a: dict[str, Any]) -> str:
+    if ctx.agent is None:
+        raise ToolError("spawn needs a running agent")
+    if not a["task"].strip():
+        raise ToolError("the task is empty")
+    return ctx.agent.spawn(a["task"])
+
+
+SPAWN_TOOL = Tool(
+    "spawn", SPAWN,
+    "Give one self-contained part of the task to a sub-agent. It starts with no knowledge of this conversation, so the task text "
+    "must say everything it needs: the goal, what is already known, where to look, what to return. It can read and search "
+    "(and use the web in research mode) but cannot change anything. Only its final answer comes back. "
+    "Several spawn calls in one reply run at the same time.",
+    params(("task",), task=("string", "The full task for the sub-agent")),
+    _spawn,
+)

@@ -1,0 +1,96 @@
+"""Command line: harness explore|research|code "task", and harness resume RUN_DIR."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .loop import Agent, Config, Result
+from .messages import Reply, ToolCall
+from .model import FakeModel, Model, ModelError
+from .modes import MODES
+
+
+def fake_from_file(path: str) -> FakeModel:
+    """A script for offline runs: a JSON list; each step is a text, or {"text": ..., "tool_calls": [{"name":..., "args":...}]}."""
+    steps: list[Reply | str] = []
+    for s in json.loads(Path(path).read_text(encoding="utf-8")):
+        if isinstance(s, str):
+            steps.append(s)
+        else:
+            steps.append(Reply(s.get("text", ""), tuple(ToolCall("", c["name"], c.get("args", {})) for c in s.get("tool_calls", []))))
+    return FakeModel(steps)
+
+
+def make_model(name: str, allow_api_key: bool) -> Model:
+    if name.startswith("fake:"):
+        return fake_from_file(name[5:])
+    from .claude_sdk import ClaudeSDKModel
+
+    return ClaudeSDKModel(None if name == "claude" else name, allow_api_key=allow_api_key)
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--model", default="claude", help="'claude' (the Claude Code default), a Claude model id, or fake:SCRIPT.json")
+    p.add_argument("--allow-api-key", action="store_true", help="run even when ANTHROPIC_API_KEY is set (calls are billed to it)")
+    p.add_argument("--max-turns", type=int, default=None)
+    p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run")
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="harness", description="A small agent harness with three modes: explore, research, code.")
+    sub = p.add_subparsers(dest="command", required=True)
+    for mode in MODES:
+        m = sub.add_parser(mode, help={"explore": "answer a question about a code base (read-only)",
+                                       "research": "answer a question from web sources, as a report with checked citations",
+                                       "code": "change code in a folder, inside a sandbox"}[mode])
+        m.add_argument("task")
+        m.add_argument("--dir", default=".", help="the workspace folder (default: the current folder)")
+        _common(m)
+        if mode == "research":
+            m.add_argument("--out", default="", help="folder for the report (default: <dir>/reports/<run>)")
+        if mode == "code":
+            m.add_argument("--check", default="", help="a command that must exit with 0 before the run counts as done, e.g. 'pytest -q'")
+            m.add_argument("--net", action="store_true", help="allow the shell to use the network")
+            m.add_argument("--unsafe-shell", action="store_true", help="run shell commands without a sandbox")
+    r = sub.add_parser("resume", help="continue an interrupted run")
+    r.add_argument("run_dir")
+    _common(r)
+    return p
+
+
+def report(result: Result, out: object = None) -> None:
+    w = out or sys.stdout
+    print(result.answer, file=w)  # type: ignore[arg-type]
+    u = result.usage
+    print(f"\n[{result.status}] {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens, "
+          f"{u.compactions} compactions. Run folder: {result.run_dir}", file=sys.stderr)
+    for problem in result.problems:
+        print(f"  - {problem}", file=sys.stderr)
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parser().parse_args(argv)
+    try:
+        model = make_model(a.model, a.allow_api_key)
+        changes = {k: v for k, v in (("max_turns", a.max_turns), ("max_tokens", a.max_tokens)) if v is not None}
+        if a.command == "resume":
+            result = Agent.resume(model, a.run_dir, **changes).resume_run()
+        else:
+            config = Config(mode=a.command, **changes)
+            if a.command == "research" and a.out:
+                config.report_dir = str(Path(a.out).resolve())
+            if a.command == "code":
+                config.check, config.net, config.unsafe_shell = a.check, a.net, a.unsafe_shell
+            result = Agent(model, a.dir, config).run(a.task)
+    except (ValueError, ModelError, OSError) as e:
+        print(f"harness: {e}", file=sys.stderr)
+        return 2
+    report(result)
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

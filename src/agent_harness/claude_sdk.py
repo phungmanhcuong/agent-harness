@@ -1,0 +1,115 @@
+"""A model that answers through the Claude Agent SDK, which uses the Claude Code login.
+
+The SDK is a full agent of its own. Here it is used as a plain model call: its built-in tools are
+off, no settings or project files are loaded, and it answers once, as structured output. The loop,
+the tools and the rules stay in this harness.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from collections.abc import Sequence
+from typing import Any
+
+from .messages import Message, Reply, ToolCall
+from .model import ModelError
+
+SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string", "description": "What you say this turn; the final answer when tool_calls is empty."},
+        "tool_calls": {
+            "type": "array",
+            "description": "The tool calls to run now; empty when the work is finished.",
+            "items": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "args": {"type": "object"}},
+                "required": ["name", "args"],
+            },
+        },
+    },
+    "required": ["text", "tool_calls"],
+}
+
+PROTOCOL = """How you answer: only through the structured output, with two fields.
+- text: what you say this turn.
+- tool_calls: a list of {name, args}. args must follow the tool's parameters. An empty list means you are finished and text is your final answer.
+You have no other tools than the ones listed here, and you cannot run anything yourself.
+
+The conversation so far is given as a JSON list of messages. Roles: user (the task and later instructions), assistant (your earlier turns),
+tool (the result of one of your tool calls), summary (a note that replaces older turns)."""
+
+
+def _prompt(messages: Sequence[Message]) -> str:
+    return ("Conversation so far (JSON):\n" + json.dumps([m.to_dict() for m in messages], ensure_ascii=False)
+            + "\n\nGive your next turn.")
+
+
+def _system(system: str, tools: Sequence[dict[str, Any]]) -> str:
+    listed = "\n".join(f"- {t['name']}: {t['description']}\n  parameters: {json.dumps(t['parameters'])}" for t in tools)
+    return f"{system}\n\n{PROTOCOL}\n\nTools:\n{listed or '(none: answer in text)'}"
+
+
+def parse(data: Any) -> Reply:
+    """A Reply from the structured output; ModelError when it does not have the agreed form."""
+    if not isinstance(data, dict) or not isinstance(data.get("text", ""), str):
+        raise ModelError(f"the model's answer is not the agreed structure: {str(data)[:200]}")
+    out = []
+    raw = data.get("tool_calls") or []
+    if not isinstance(raw, list):
+        raise ModelError("tool_calls is not a list")
+    for i, c in enumerate(raw):
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("args", {}), dict):
+            raise ModelError(f"tool call {i + 1} is not {{name, args}}: {str(c)[:200]}")
+        out.append(ToolCall("", c["name"], c.get("args") or {}))
+    return Reply(str(data.get("text", "")), tuple(out))
+
+
+class ClaudeSDKModel:
+    def __init__(self, model: str | None = None, allow_api_key: bool = False, timeout: float = 600) -> None:
+        # With an API key in the environment the Claude CLI bills that key instead of using the login.
+        if not allow_api_key and (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+            raise ModelError(
+                "ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set, so calls would be billed to that key and not to the "
+                "Claude Code login. Unset it, or pass allow_api_key (--allow-api-key) if that is what you want."
+            )
+        self.model = model
+        self.timeout = timeout
+
+    def complete(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
+        try:
+            return asyncio.run(asyncio.wait_for(self._call(system, messages, tools), self.timeout))
+        except ModelError:
+            raise
+        except asyncio.TimeoutError as e:
+            raise ModelError(f"no answer from the model within {self.timeout:.0f} s") from e
+        except Exception as e:
+            raise ModelError(f"{type(e).__name__}: {e}") from e
+
+    async def _call(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
+        from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+
+        options = ClaudeAgentOptions(
+            tools=[], system_prompt=_system(system, tools), max_turns=3, setting_sources=[],
+            output_format={"type": "json_schema", "schema": SCHEMA}, model=self.model,
+        )
+        result: Any = None
+        async for m in query(prompt=_prompt(messages), options=options):
+            if isinstance(m, ResultMessage):
+                result = m
+        if result is None:
+            raise ModelError("the SDK returned no result message")
+        if result.is_error:
+            raise ModelError(f"the model call failed: {result.subtype} {(result.result or '')[:300]}")
+        data = result.structured_output
+        if data is None and result.result:
+            try:
+                data = json.loads(result.result)
+            except json.JSONDecodeError as e:
+                raise ModelError(f"the answer is not JSON: {result.result[:200]}") from e
+        reply = parse(data)
+        u = result.usage or {}
+        inp = int(u.get("input_tokens", 0)) + int(u.get("cache_creation_input_tokens", 0)) + int(u.get("cache_read_input_tokens", 0))
+        return Reply(reply.text, reply.tool_calls, inp, int(u.get("output_tokens", 0)))

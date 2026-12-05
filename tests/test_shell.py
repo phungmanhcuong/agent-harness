@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from agent_harness.tools import Context, ToolError
+from agent_harness.tools.shell import SHELL_TOOL, clean_env, run_command, sandbox_command, sandbox_kind
+from agent_harness.workspace import Workspace
+
+sandboxed = pytest.mark.skipif(not sandbox_kind(), reason="no sandbox-exec or bwrap on this system")
+
+
+def test_env_is_cleaned_of_secrets() -> None:
+    env = clean_env({"PATH": "/bin", "GH_TOKEN": "x", "MY_API_KEY": "x", "AWS_PROFILE": "x", "Db_Password": "x", "HOME": "/h"})
+    assert env == {"PATH": "/bin", "HOME": "/h"}
+
+
+def test_no_sandbox_means_no_shell(ctx: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_harness.tools.shell.sandbox_kind", lambda: "")
+    with pytest.raises(ToolError, match="no sandbox"):
+        SHELL_TOOL.run(ctx, {"command": "echo hi"})
+    ctx.options["unsafe_shell"] = True
+    assert SHELL_TOOL.run(ctx, {"command": "echo hi"}) == "hi\n"
+
+
+def test_sandbox_profile_quotes_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("agent_harness.tools.shell.sandbox_kind", lambda: "sandbox-exec")
+    odd = tmp_path / 'a"b'
+    argv = sandbox_command("true", odd, (odd,), tmp_path, False)
+    assert '(subpath "' + str(odd).replace('"', '\\"') + '")' in argv[2] and "(deny network*)" in argv[2]
+
+
+@sandboxed
+def test_runs_in_the_workspace_and_reports_failure(ctx: Context, ws: Path) -> None:
+    assert SHELL_TOOL.run(ctx, {"command": "echo hi > out.txt && cat out.txt && pwd"}).splitlines() == ["hi", str(ws)]
+    with pytest.raises(ToolError, match="exit code 3"):
+        SHELL_TOOL.run(ctx, {"command": "echo oops; exit 3"})
+    assert SHELL_TOOL.run(ctx, {"command": "true"}) == "(no output)"
+
+
+@sandboxed
+def test_cannot_write_outside_the_workspace(ctx: Context, ws: Path) -> None:
+    target = ws.parent / "evil.txt"
+    code, _ = run_command(ctx, f"echo x > '{target}'")
+    assert code != 0 and not target.exists()
+    code, _ = run_command(ctx, "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit")
+    assert code != 0 and not (ws / ".git" / "hooks" / "pre-commit").exists()
+
+
+@sandboxed
+def test_read_only_mode_shell_cannot_write_at_all(ws: Path) -> None:
+    code, _ = run_command(Context(Workspace.make(ws, ())), "echo x > a.txt")
+    assert code != 0 and not (ws / "a.txt").exists()
+
+
+@sandboxed
+def test_secrets_are_not_visible(ctx: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GH_TOKEN", "do-not-leak")
+    assert "do-not-leak" not in run_command(ctx, "env")[1]
+    fake_home = Path.home() / ".ssh"
+    if fake_home.exists():
+        code, out = run_command(ctx, "ls ~/.ssh")
+        assert code != 0, out
+
+
+@sandboxed
+def test_no_network_by_default(ctx: Context, site: str) -> None:
+    probe = f"python3 -c \"import urllib.request as u; print(u.urlopen('{site}/x', timeout=5).status)\""
+    code, out = run_command(ctx, probe)
+    assert code != 0 and "200" not in out
+
+
+@sandboxed
+def test_timeout_stops_the_command_and_its_children(ctx: Context) -> None:
+    with pytest.raises(ToolError, match="timed out after 1 s"):
+        SHELL_TOOL.run(ctx, {"command": "sleep 30 & sleep 30", "timeout": 1})
+
+
+@sandboxed
+def test_long_output_is_cut_in_the_middle(ctx: Context) -> None:
+    out = SHELL_TOOL.run(ctx, {"command": "python3 -c \"print('A' * 50000 + 'END')\""})
+    assert len(out) < 31_000 and out.rstrip().endswith("END") and "characters cut" in out

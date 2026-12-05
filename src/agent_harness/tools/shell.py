@@ -1,0 +1,166 @@
+"""The shell tool, and the sandbox it runs in.
+
+A shell cannot be kept inside a folder by checking its command text, so the command runs under
+the operating system's sandbox: macOS `sandbox-exec`, Linux `bwrap`. Writes are allowed only in
+the write folders and a private temp folder; the network is off unless the run allows it.
+Without a sandbox the tool refuses to run, unless the run was started with unsafe_shell.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from . import SHELL, Context, Tool, ToolError, params
+
+DEFAULT_TIMEOUT = 120
+MAX_TIMEOUT = 600
+MAX_OUTPUT = 30_000
+# Variables with these words in the name are not passed to the command.
+SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE", "SESSION")
+SECRET_PREFIXES = ("AWS_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_", "GOOGLE_", "AZURE_", "SSH_")
+# Read access to these is denied inside the sandbox (best effort; the home folder as a whole stays readable).
+SECRET_PATHS = (".ssh", ".aws", ".gnupg", ".netrc", ".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile",
+                ".profile", ".config/gh", ".config/gcloud", ".claude", ".claude.json", ".docker/config.json",
+                ".npmrc", ".pypirc", ".kube", ".git-credentials", "Library/Keychains", "Library/Cookies")
+
+
+def clean_env(env: dict[str, str]) -> dict[str, str]:
+    out = {}
+    for k, v in env.items():
+        up = k.upper()
+        if any(w in up for w in SECRET_WORDS) or up.startswith(SECRET_PREFIXES):
+            continue
+        out[k] = v
+    return out
+
+
+@functools.lru_cache(maxsize=1)
+def sandbox_kind() -> str:
+    """Which sandbox works here: "sandbox-exec", "bwrap" or "" (none). Found once by a trial run,
+    because an installed bwrap can still be blocked by the system's own rules."""
+    trials = {
+        "darwin": ("sandbox-exec", ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]),
+        "linux": ("bwrap", ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "true"]),
+    }
+    name, argv = trials.get(sys.platform, ("", []))
+    if not name or not shutil.which(name):
+        return ""
+    try:
+        ok = subprocess.run(argv, capture_output=True, timeout=10, check=False).returncode == 0  # noqa: S603
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    return name if ok else ""
+
+
+def _q(path: Path) -> str:
+    return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp: Path, net: bool) -> list[str]:
+    """The argv that runs `command` in the sandbox. Raises ToolError when there is none."""
+    kind = sandbox_kind()
+    home = Path(os.path.realpath(Path.home()))
+    if kind == "sandbox-exec":
+        rules = ["(version 1)", "(allow default)", "(deny file-write*)"]
+        for w in (*write_roots, tmp):
+            rules.append(f"(allow file-write* (subpath {_q(w)}))")
+        rules.append('(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))')
+        for w in write_roots:
+            for d in (".git", ".harness"):
+                rules.append(f"(deny file-write* (subpath {_q(w / d)}))")
+        for s in SECRET_PATHS:
+            rules.append(f"(deny file-read* (subpath {_q(home / s)}))")
+        if not net:
+            rules.append("(deny network*)")
+        return ["sandbox-exec", "-p", "\n".join(rules), "/bin/sh", "-c", command]
+    if kind == "bwrap":
+        argv = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]
+        for w in (*write_roots, tmp):
+            argv += ["--bind", str(w), str(w)]
+        for w in write_roots:
+            for d in (".git", ".harness"):
+                if (w / d).exists():
+                    argv += ["--ro-bind", str(w / d), str(w / d)]
+        for s in SECRET_PATHS:
+            p = home / s
+            if p.is_dir():
+                argv += ["--tmpfs", str(p)]
+            elif p.exists():
+                argv += ["--ro-bind", "/dev/null", str(p)]
+        if not net:
+            argv.append("--unshare-net")
+        return [*argv, "--chdir", str(cwd), "/bin/sh", "-c", command]
+    raise ToolError(
+        "no sandbox on this system (macOS sandbox-exec or Linux bwrap), so the shell tool is off. "
+        "Start the run with unsafe_shell (--unsafe-shell) to run commands without one."
+    )
+
+
+def _cut(text: str) -> str:
+    if len(text) <= MAX_OUTPUT:
+        return text
+    half = MAX_OUTPUT // 2
+    return f"{text[:half]}\n[... {len(text) - MAX_OUTPUT} characters cut ...]\n{text[-half:]}"
+
+
+def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> tuple[int | None, str]:
+    """Run one command in the workspace. Returns (exit code or None on timeout, output)."""
+    ws = ctx.workspace
+    tmp = Path(tempfile.mkdtemp(prefix="harness-"))
+    try:
+        if ctx.options.get("unsafe_shell"):
+            argv = ["/bin/sh", "-c", command]
+        else:
+            argv = sandbox_command(command, ws.root, ws.write_roots, Path(os.path.realpath(tmp)), bool(ctx.options.get("net")))
+        env = clean_env(dict(os.environ))
+        env.update({"TMPDIR": str(tmp), "HARNESS": "1"})
+        proc = subprocess.Popen(
+            argv, cwd=ws.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            raw, _ = proc.communicate(timeout=timeout)
+            code: int | None = proc.returncode
+        except subprocess.TimeoutExpired:
+            # The whole process group: a child that outlives the shell would keep the pipe open.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raw, _ = proc.communicate()
+            code = None
+        return code, _cut(raw.decode("utf-8", errors="replace"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _shell(ctx: Context, a: dict[str, Any]) -> str:
+    command = a["command"]
+    if not command.strip():
+        raise ToolError("empty command")
+    timeout = min(MAX_TIMEOUT, max(1, int(a.get("timeout", DEFAULT_TIMEOUT))))
+    code, out = run_command(ctx, command, timeout)
+    if code is None:
+        raise ToolError(f"timed out after {timeout} s and was stopped\n{out}")
+    body = out if out.strip() else "(no output)"
+    if code != 0:
+        raise ToolError(f"exit code {code}\n{body}")
+    return body
+
+
+SHELL_TOOL = Tool(
+    "shell", SHELL,
+    f"Run a shell command in the workspace folder. Sandboxed: files outside the workspace cannot be written, "
+    f"and there is no network unless the run allows it. Default timeout {DEFAULT_TIMEOUT} s, at most {MAX_TIMEOUT} s. "
+    "Not interactive: no input can be typed.",
+    params(("command",), command=("string", "The command line"), timeout=("integer", "Seconds before the command is stopped")),
+    _shell,
+)
