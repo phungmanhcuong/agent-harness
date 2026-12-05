@@ -44,8 +44,22 @@ def test_cannot_write_outside_the_workspace(ctx: Context, ws: Path) -> None:
     target = ws.parent / "evil.txt"
     code, _ = run_command(ctx, f"echo x > '{target}'")
     assert code != 0 and not target.exists()
-    code, _ = run_command(ctx, "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit")
+
+
+@sandboxed
+def test_cannot_write_into_git_or_the_run_folder(ctx: Context, ws: Path) -> None:
+    (ws / ".git" / "hooks").mkdir(parents=True)
+    (ws / ".harness").mkdir()
+    code, _ = run_command(ctx, "echo x > .git/hooks/pre-commit")
     assert code != 0 and not (ws / ".git" / "hooks" / "pre-commit").exists()
+    code, _ = run_command(ctx, "echo x > .harness/x")
+    assert code != 0 and not (ws / ".harness" / "x").exists()
+
+
+@pytest.mark.skipif(sandbox_kind() != "sandbox-exec", reason="bwrap can only protect a folder that exists")
+def test_cannot_create_git_folder_on_macos(ctx: Context, ws: Path) -> None:
+    code, _ = run_command(ctx, "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit")
+    assert code != 0 and not (ws / ".git").exists()
 
 
 @sandboxed

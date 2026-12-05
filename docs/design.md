@@ -108,6 +108,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 - Reading is wider than writing in the shell: a command can read most of the home folder. A list of well-known
   secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude` and others) is blocked; a secret stored
   elsewhere is not.
+- On Linux, `bwrap` can protect `.git/` only when it exists: in a workspace without one, a shell command can
+  create it. On macOS it cannot. The file tools refuse `.git/` on both.
 - There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
 - `web_fetch` refuses private and local addresses, also after a redirect. The check resolves the host name once
   and the fetch resolves it again, so a DNS answer that changes in between could get past it.
