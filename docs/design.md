@@ -144,8 +144,8 @@ certificate is still checked against the host name. The text of every fetched pa
   model still sees what it did, and each result is replaced by one line saying it was left out. If that brings
   the conversation under 60% of the window, nothing else happens and no model call is spent. A study on
   SWE-bench Verified found that leaving out old tool output costs about half as much as keeping everything and
-  solves as many tasks as summaries written by a model (Lindenbauer et al., "The Complexity Trap",
-  https://arxiv.org/abs/2508.21433).
+  solves as many tasks as summaries written by a model (Lindenbauer, Slinko, Felder et al., "The Complexity
+  Trap", https://arxiv.org/abs/2508.21433).
 - **Only if that is not enough, the older part is replaced by a summary** written by the model. Kept word for
   word: the task, the newest later user messages up to 10% of the window (they are instructions, and a summary
   could soften them) and the newest part, about a quarter of the window. Findings of the harness's own end
@@ -181,9 +181,13 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 
 These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the
 citation from memory, the misquoted figure and the "all tests pass" that was never run. None of the 5 surveyed
-research harnesses checks a citation in code. They are not proof of a correct answer: studies of research
-agents report that a link that works says little about whether the page supports the claim, which is why the
-quote check exists and why its limit is stated.
+research harnesses checks a citation in code. They are not proof of a correct answer. Two measurements explain the choice:
+- Of the citation URLs written by 10 models and research agents, 3 to 13% had never existed and 5 to 18% did not
+  resolve (Rao, Wong, Callison-Burch, https://arxiv.org/abs/2604.03173). The "was fetched" check removes these.
+- For the strongest models, more than 94% of cited links worked but only 39 to 77% of the cited claims were
+  factually consistent with the source (Onweller, Lumer, Huber et al., https://arxiv.org/abs/2605.06635). A link
+  that works says little, which is why the quote check exists. A quote that is really on the page can still be
+  read wrongly, which is why its limit is stated.
 
 ## The record of a run, and resuming
 

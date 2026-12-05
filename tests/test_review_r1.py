@@ -179,7 +179,7 @@ def test_files_must_be_read_again_after_compaction(ws: Path) -> None:
 
 
 def test_result_lists_the_files_changed_by_tools(ws: Path) -> None:
-    steps = [calls(call("read", path="src/app.py")), calls(call("edit", path="src/app.py", old="basename", new="dirname")),
+    steps: list = [calls(call("read", path="src/app.py")), calls(call("edit", path="src/app.py", old="basename", new="dirname")),
              calls(call("write", path="tests/test_new.py", content="def test(): pass\n")), "Changed src/app.py:5"]
     r = Agent(FakeModel(steps), ws, Config(mode="code")).run("q")
     assert r.changed == ["src/app.py", "tests/test_new.py"]
