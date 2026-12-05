@@ -1,0 +1,9 @@
+agent-harness
+Copyright 2026 phungmanhcuong
+
+This project is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or any of the projects
+compared in docs/survey.md. "Claude" and "Claude Code" are trademarks of Anthropic, PBC. Other names belong to their
+owners.
+
+docs/survey.md describes how other open-source projects work, from their source code at fixed commits. No code was
+copied from them; their licences are listed in that file.

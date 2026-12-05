@@ -3,6 +3,7 @@ name = "agent-harness"
 version = "0.1.1"
 description = "A small agent harness with three modes: explore a code base, research from sources, change code in a sandbox."
 readme = "README.md"
+license = "Apache-2.0"
 authors = [
     { name = "Cuong Phung", email = "11642757+phungmanhcuong@users.noreply.github.com" }
 ]
