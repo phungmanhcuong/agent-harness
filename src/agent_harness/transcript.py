@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -72,6 +73,7 @@ class Loaded:
     usage: dict[str, Any] = field(default_factory=dict)
     changed: set[str] = field(default_factory=set)
     inbox_offset: int = 0
+    questions: int = 0        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
     undone: bool = False
 
@@ -144,6 +146,8 @@ def load(path: Path) -> Loaded:
                 out.checkpoints.append(row["commit"])
             if kind == "event" and row.get("name") == "undone":
                 out.undone = True
+            if kind == "event" and row.get("name") == "question" and re.fullmatch(r"q\d{1,9}", str(row.get("id", ""))):
+                out.questions = max(out.questions, int(str(row["id"])[1:]))
             if kind == "event" and row.get("name") == "inbox_read" and isinstance(row.get("offset"), int):
                 out.inbox_offset = row["offset"]
             if kind == "event" and row.get("name") == "changed" and isinstance(row.get("files"), list):

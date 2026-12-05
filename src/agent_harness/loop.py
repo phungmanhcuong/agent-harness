@@ -149,7 +149,7 @@ class Agent:
         self._resume_requested = threading.Event()
         self.paused = False
         self.pending: dict[str, Any] | None = None     # the question waiting for a person, if any
-        self._answers: dict[str, dict[str, Any]] = {}
+        self._answers: dict[str, list[dict[str, Any]]] = {}   # every answer posted, per question id
         self._allow_all_edits = False
         self._allowed_commands: set[str] = set()
         self._questions = 0
@@ -204,11 +204,15 @@ class Agent:
             elif kind == "stop" and float(e.get("at", 0) or 0) >= self._resumed_at:
                 self._stop_requested.set()
             elif kind == "resume":
-                self._resume_requested.set()
+                if self.paused:
+                    self._resume_requested.set()
+                else:
+                    self._pause_requested.clear()     # a pause not taken yet is called off: the later wish wins
             elif kind == "pause":
+                self._resume_requested.clear()
                 self._pause_requested.set()
             elif kind == "answer" and isinstance(e.get("id"), str):
-                self._answers.setdefault(e["id"], e)   # the first answer to a question counts
+                self._answers.setdefault(e["id"], []).append(e)
         if entries:   # where reading got to, so a resumed run does not read the same entries again
             self.transcript.event("inbox_read", offset=self.inbox.offset)
 
@@ -314,11 +318,12 @@ class Agent:
             self._questions += 1
             qid = f"q{self._questions}"
         self.pending = {"id": qid, "kind": "question"}
+        since = time.time()
         self.transcript.event("question", id=qid, question=question)
         try:
             while True:
                 self._read_inbox()
-                answer = self._answers.pop(qid, None)
+                answer = self._take_answer(qid, since)
                 if answer is not None:
                     break
                 if self._stop_requested.is_set():
@@ -365,6 +370,7 @@ class Agent:
         agent._logged_fetched |= loaded.fetched
         agent._finished = loaded.end
         agent._task = str(loaded.start.get("task", ""))
+        agent._questions = loaded.questions
         if agent.checkpoints is not None and loaded.checkpoints:
             agent.checkpoints.start, agent.checkpoints.last = loaded.checkpoints[0], loaded.checkpoints[-1]
         agent._resumed_at = time.time()
@@ -446,9 +452,11 @@ class Agent:
             self._add(Message("assistant", reply.text, calls))
             if not calls:
                 answer = reply.text
+                self._read_inbox()
                 if self._steer:
                     continue  # a message arrived while the model was answering: it is not done yet
                 problems = self._end_check(answer)
+                self._read_inbox()
                 if self._steer:
                     continue  # a message arrived while the check ran
                 if not problems:
@@ -487,6 +495,8 @@ class Agent:
             if worst >= c.same_call_limit:
                 status, problems = STUCK, [f"the same tool call returned the same result {worst} times"]
                 break
+        if status != DONE:
+            self._drain_steering()   # messages read but not yet given to the model go into the record, for a resume
         if status == STOPPED:
             problems = ["stopped by the person"]
             self.transcript.event("stopped")
@@ -659,16 +669,36 @@ class Agent:
         else:
             self.transcript.event("checkpoints_off", reason=cp.reason)
 
+    def _take_answer(self, qid: str, since: float) -> dict[str, Any] | None:
+        """The first answer to this question that was posted after it was asked (inbox times are rounded to the
+        millisecond, hence the small margin). An older answer with the same id is left alone."""
+        for e in self._answers.get(qid, []):
+            if float(e.get("at", 0) or 0) >= since - 0.002:
+                self._answers.pop(qid, None)
+                return e
+        return None
+
+    def _held(self) -> str | None:
+        """'stopped' or 'paused' when the person asked for that and the next tool call must not start."""
+        a: Agent | None = self
+        while a is not None:
+            if a._stop_requested.is_set():
+                return "stopped"
+            if a._pause_requested.is_set() or a.ctx.cancel.is_set():
+                return "paused"
+            a = a.parent
+        return None
+
     def _wait_while_paused(self) -> None:
         if not self._pause_requested.is_set() or self._stop_requested.is_set():
             return
         self.paused = True
-        self._resume_requested.clear()
         self.transcript.event("paused")
         while not (self._resume_requested.is_set() or self._stop_requested.is_set()):
             time.sleep(0.1)
             self._read_inbox()
         self.paused = False
+        self._resume_requested.clear()
         self._pause_requested.clear()
         self.ctx.cancel.clear()
         if not self._stop_requested.is_set():
@@ -690,11 +720,12 @@ class Agent:
             return None
         digest = hashlib.sha256(json.dumps([tc.name, tc.args], sort_keys=True, default=str).encode()).hexdigest()[:16]
         self.pending = {"id": tc.id, "kind": kind}
+        since = time.time()
         self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=preview(self.ctx, kind, tc.args), digest=digest)
         try:
             while True:
                 self._read_inbox()
-                answer = self._answers.pop(tc.id, None)
+                answer = self._take_answer(tc.id, since)
                 if answer is not None:
                     break
                 if self._stop_requested.is_set():
@@ -721,7 +752,12 @@ class Agent:
         if together:
             with ThreadPoolExecutor(max_workers=max(1, self.config.parallel)) as pool:
                 return list(pool.map(self._run_tool, calls))
-        return [self._run_tool(tc) for tc in calls]
+        out: list[Message] = []
+        for tc in calls:
+            if out:
+                self._read_inbox()   # the person may have stopped or paused since the last call of this step
+            out.append(self._run_tool(tc))
+        return out
 
     def _run_tool(self, tc: ToolCall) -> Message:
         a: Agent | None = self
@@ -738,6 +774,10 @@ class Agent:
         else:
             try:
                 check_args(tool, tc.args)
+                held = self._held()
+                if held:
+                    raise ToolError(f"not run: the person {held} the run before this call started."
+                                    + (" If it is still needed after the pause, call it again." if held == "paused" else ""))
                 refusal = self._approval(tool, tc)
                 if refusal is not None:
                     raise ToolError(refusal)

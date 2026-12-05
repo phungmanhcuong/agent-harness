@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from ..context import CHECK_PREFIX
-from .input import choices
+from .input import choices, visible
 
 LEVELS = ("quiet", "normal", "verbose")
 _COLORS = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "cyan": "36"}
@@ -80,7 +80,9 @@ class TerminalView:
 
     def _say(self, label: str, text: str, style: str = "") -> None:
         prefix = f"  [{label}] " if label else ""
-        for i, line in enumerate(text.splitlines() or [""]):
+        # Model text, commands and tool output can hold control characters that move the cursor or hide text:
+        # they are written out, so what the person sees is what is there.
+        for i, line in enumerate(visible(text).split("\n")):
             line = prefix + line if i == 0 else " " * len(prefix) + line
             if self.sink is not None:
                 self.sink(line, style)

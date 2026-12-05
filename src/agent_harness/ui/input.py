@@ -45,6 +45,9 @@ class TerminalInput:
 
     def handle(self, line: str) -> None:
         text = line.strip()
+        if text == "/stop":   # works at any moment, also while a question waits
+            self.post({"type": "stop"})
+            return
         question = self.pending()
         if question and question.get("kind") == "question":
             if text:
