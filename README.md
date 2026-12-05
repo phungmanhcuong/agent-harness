@@ -58,10 +58,24 @@ uv run harness explore "Where is the discount applied?" --dir examples/quickstar
 
 <!-- output: quickstart -->
 ```text
+🧭 Task: Where is the discount applied?  (explore mode)
+💭 I look for the discount.
+▶ search "discount"
+  ✓ 10 matches (0.0 s)
+📝 Answer given, now checked by the harness: The discount is applied in total(), at shop/cart.py:40.
+✗ The harness's check failed (round 1); the agent is sent back:
+    - shop/cart.py:40: the file has 11 lines
+💭 Line 40 does not exist. I read the file.
+▶ read shop/cart.py
+  ✓ 11 lines (0.0 s)
+📝 Answer given, now checked by the harness: The discount is applied in total(), at shop/cart.py:7. It takes discount_percent off as a flat amount, not a percentage, which is why the test at tests/test_ca…
 The discount is applied in total(), at shop/cart.py:7. It takes discount_percent off as a flat amount, not a percentage, which is why the test at tests/test_cart.py:12 fails.
 
 [done] 0 s, 4 model calls, 2 tool calls, 1234 tokens, 0 compactions. Run folder: <run folder>
 ```
+
+The lines with 💭, ▶ and ✓ are the live view: they appear while the agent works. The last two lines are the
+accepted answer and a summary.
 
 With a real model, drop `--model` and ask anything. The [getting started guide](docs/getting-started.md) walks
 through all three modes on this example.

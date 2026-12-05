@@ -18,9 +18,9 @@ from . import context
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode
-from .tools import PARALLEL_KINDS, SPAWN, Context, Tool, ToolError, check_args, params
+from .tools import PARALLEL_KINDS, SPAWN, Context, Tool, ToolError, brief, check_args, params
 from .tools.web import load_page
-from .transcript import Transcript, load, repair
+from .transcript import Listener, Transcript, load, repair
 from .workspace import Denied, Workspace
 
 SMALL = 1000   # estimated tokens: below this a conversation says nothing about the token factor
@@ -77,7 +77,7 @@ class Agent:
     def __init__(
         self, model: Model, root: Path | str, config: Config | None = None, *,
         run_dir: Path | None = None, _parent: Agent | None = None, _tools: tuple[Tool, ...] | None = None,
-        _name: str = "transcript", _resumed: bool = False,
+        _name: str = "transcript", _resumed: bool = False, listeners: list[Listener] | None = None,
     ) -> None:
         self.model = model
         # A copy: the agent fills in fields (the report folder), and the caller may use its Config again.
@@ -123,7 +123,9 @@ class Agent:
         base = _tools if _tools is not None else (*self.mode.tools, SPAWN_TOOL)
         self.tools: dict[str, Tool] = {t.name: t for t in base}
         self.name = "" if _parent is None else _name    # "" for the main agent, "sub-N" for a sub-agent
-        self.transcript = Transcript(self.run_dir / f"{_name}.jsonl")
+        # Displays attached to the run. A sub-agent shares its parent's list, so its steps show up too.
+        self.listeners: list[Listener] = listeners if listeners is not None else (_parent.listeners if _parent else [])
+        self.transcript = Transcript(self.run_dir / f"{_name}.jsonl", self.listeners, self.name)
         self.usage = Usage()
         self.messages: list[Message] = []
         self._steer: deque[str] = deque()
@@ -160,7 +162,7 @@ class Agent:
         return self._loop()
 
     @classmethod
-    def resume(cls, model: Model, run_dir: Path | str, **changes: Any) -> Agent:
+    def resume(cls, model: Model, run_dir: Path | str, listeners: list[Listener] | None = None, **changes: Any) -> Agent:
         """An agent that continues the run recorded in run_dir. Call .resume_run() on it."""
         run_dir = Path(run_dir).resolve()
         repair(run_dir / "transcript.jsonl")
@@ -177,7 +179,7 @@ class Agent:
         if run_dir.parent.name != "runs" or run_dir.parent.parent.name != ".harness":
             raise ValueError(f"not a run folder (expected <workspace>/.harness/runs/<run>): {run_dir}")
         root = run_dir.parents[2]
-        agent = cls(model, root, config, run_dir=run_dir, _resumed=True)
+        agent = cls(model, root, config, run_dir=run_dir, _resumed=True, listeners=listeners)
         agent.messages = list(loaded.messages)
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
@@ -449,6 +451,8 @@ class Agent:
                 a.usage.tool_calls += 1
             a = a.parent
         tool = self.tools.get(tc.name)
+        self.transcript.event("tool_start", id=tc.id, tool=tc.name, args=tc.args)
+        started = time.monotonic()
         error = True
         if tool is None:
             text = f"no tool named '{tc.name}' in {self.mode.name} mode (tools: {', '.join(self.tools)})"
@@ -463,6 +467,8 @@ class Agent:
                 text = f"{type(e).__name__}: {e}"
         if error:
             text = "ERROR: " + text
+        self.transcript.event("tool_end", id=tc.id, tool=tc.name, ok=not error, seconds=round(time.monotonic() - started, 3),
+                              lines=text.count("\n") + 1, chars=len(text), summary=brief(tc.name, text, not error))
         with self._lock:   # the fingerprint is of the full result, before a large one is moved to a file
             self._keys[tc.id] = hashlib.sha256(json.dumps([tc.name, tc.args, text], sort_keys=True, default=str).encode()).hexdigest()
         # Sub-agents share the run folder, so their name is part of the file name. The tool name comes from the

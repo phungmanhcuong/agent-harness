@@ -11,6 +11,7 @@ A test (`tests/test_docs.py`) fails if a command-line option or a setting is mis
 | `harness research "task"` | Answer a question from web sources; writes a report. |
 | `harness code "task"` | Change the code in `--dir`, with a sandboxed shell. |
 | `harness resume RUN_DIR` | Continue a run that stopped or was interrupted. |
+| `harness watch RUN_DIR` | Follow a run from another terminal, from its start until it ends. |
 
 Run them as `uv run harness ...` from the repository, or as `harness ...` once the package is installed.
 
@@ -23,6 +24,8 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 | `--allow-api-key` | off | Run although `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a `CLAUDE_CODE_USE_*` setting is set. Calls then do not go through your Claude Code login and may be billed. |
 | `--max-turns N` | 50 | Model calls of the main agent before the run stops. Each sub-agent has its own limit of 20. |
 | `--max-tokens N` | 3,000,000 | Tokens for the whole run, sub-agents and summaries included. |
+| `--quiet` | off | Do not show the steps while the agent works; show only the result. |
+| `--verbose` | off | Show the steps and the full result of every tool call. |
 
 ### Options of `research`
 
@@ -45,10 +48,19 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 
 ### Options of `resume`
 
-`resume` takes `--model`, `--allow-api-key`, `--max-turns` and `--max-tokens`. Everything else (project, mode,
+`resume` takes `--model`, `--allow-api-key`, `--max-turns`, `--max-tokens`, `--quiet` and `--verbose`. Everything else (project, mode,
 check command, report folder, network and sandbox choices) comes from the run's record and is printed first.
 `--model` is not remembered: give it again if it was not the default. Token counts continue from the earlier part;
 the turn count starts again.
+
+### Options of `watch`
+
+`watch` shows the record of a run as it is written, with the same lines as the live view, and stops when the run
+ends. It changes nothing and can be used on a finished run to see its history.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--verbose` | off | Also show the full result of every tool call. |
 
 ## Statuses and exit codes
 

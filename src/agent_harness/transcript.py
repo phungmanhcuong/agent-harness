@@ -5,16 +5,24 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .messages import Message
 
+Listener = Callable[[str, dict[str, Any]], None]
+
 
 class Transcript:
-    def __init__(self, path: Path) -> None:
+    """The record of one agent's work. Each line is also handed to the listeners (the live displays), with
+    a label: "" for the main agent, "sub-N" for a sub-agent."""
+
+    def __init__(self, path: Path, listeners: list[Listener] | None = None, label: str = "") -> None:
         self.path = path
+        self.listeners = listeners if listeners is not None else []
+        self.label = label
         path.parent.mkdir(parents=True, exist_ok=True)
 
     def _add(self, row: dict[str, Any]) -> None:
@@ -23,6 +31,11 @@ class Transcript:
         with self.path.open("a", encoding="utf-8", errors="backslashreplace") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
+        for listen in list(self.listeners):
+            try:
+                listen(self.label, row)
+            except Exception:
+                continue
 
     def start(self, mode: str, task: str, config: dict[str, Any]) -> None:
         self._add({"type": "start", "mode": mode, "task": task, "config": config})

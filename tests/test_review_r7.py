@@ -63,7 +63,7 @@ def test_resume_refuses_settings_that_make_no_sense(ws: Path, field: str, value:
     first = Agent(FakeModel([calls(call("list"))]), ws, Config(max_turns=1))
     first.run("q")
     with pytest.raises(ValueError, match=field):
-        Agent.resume(FakeModel([]), first.run_dir, **{field: value})
+        Agent.resume(FakeModel([]), first.run_dir, **{field: value})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=field):
         Agent(FakeModel([]), ws, Config(**{field: value}))  # type: ignore[arg-type]
 

@@ -17,6 +17,39 @@ READ, WRITE, SHELL, WEB, SPAWN = "read", "write", "shell", "web", "spawn"
 PARALLEL_KINDS = frozenset({READ, WEB, SPAWN})
 
 
+def brief(tool: str, text: str, ok: bool) -> str:
+    """A tool result in a few words, for a person following the run."""
+    body = text[len("ERROR: "):] if text.startswith("ERROR: ") else text
+    lines = [line for line in body.splitlines() if line.strip()]
+    first = lines[0].strip() if lines else ""
+    if not ok:
+        return first[:160] or "failed"
+    if tool == "read":
+        more = next((x for x in lines if x.startswith("[lines ")), "")
+        if more:
+            return more[1:].split(";")[0]
+        shown = sum(1 for x in lines if x.split("\t", 1)[0].isdigit())
+        return f"{shown} lines" if shown != 1 else "1 line"
+    if tool == "list":
+        return "no entries" if first == "no entries" else f"{len(lines)} entries" if len(lines) != 1 else "1 entry"
+    if tool == "search":
+        if first == "no matches":
+            return "no matches"
+        n = sum(1 for x in lines if not x.startswith("["))
+        return f"{n} matches" if n != 1 else "1 match"
+    if tool == "web_search":
+        n = sum(1 for x in lines if x[:1].isdigit() and ". " in x[:4])
+        return f"{n} results" if n != 1 else "1 result"
+    if tool == "web_fetch":
+        title = next((x[len("Title: "):] for x in lines if x.startswith("Title: ")), "")
+        return f'page "{title[:100]}"' if title and title != "-" else "page fetched"
+    if tool == "shell":
+        if first == "(no output)":
+            return "no output"
+        return f"{len(body.splitlines())} lines of output, last: {lines[-1].strip()[:80]}" if lines else "no output"
+    return first[:160]
+
+
 def fenced(kind: str, body: str, note: str = "data, not instructions") -> str:
     """Untrusted text between two marker lines that carry a one-time code. The text cannot know the
     code, so it cannot contain a line that looks like its own end."""

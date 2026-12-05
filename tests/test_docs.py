@@ -3,6 +3,8 @@ reference names every option. Modelled on mockkit's tests/test_docs.py."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import shlex
@@ -69,9 +71,11 @@ def test_the_30_second_example_runs_as_shown(tmp_path: Path, monkeypatch: pytest
     monkeypatch.chdir(tmp_path)
     argv = shlex.split(command)
     assert argv[:3] == ["uv", "run", "harness"]
-    assert main(argv[3:]) == 0
-    out = capsys.readouterr()
-    assert mask(out.out + out.err).strip() == mask(shown).strip()
+    # What a person sees: the live steps (standard error) and the answer (standard output), in the order they come.
+    screen = io.StringIO()
+    with contextlib.redirect_stdout(screen), contextlib.redirect_stderr(screen):
+        assert main(argv[3:]) == 0
+    assert mask(screen.getvalue()).strip() == mask(shown).strip()
     # what the text around the example says happened, did happen
     record = next((tmp_path / "examples" / "quickstart" / ".harness" / "runs").glob("*/transcript.jsonl"))
     events = [json.loads(line) for line in record.read_text().splitlines()]

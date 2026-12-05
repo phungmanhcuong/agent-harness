@@ -11,6 +11,8 @@ from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
 from .modes import MODES, looks_like_test
+from .transcript import Listener
+from .ui.terminal import TerminalView, follow
 
 
 def fake_from_file(path: str) -> FakeModel:
@@ -46,6 +48,9 @@ def _common(p: argparse.ArgumentParser, resume: bool = False) -> None:
     kept = "; default: the value in the run's record" if resume else ""
     p.add_argument("--max-turns", type=int, default=None,
                    help="model calls before the run stops" + (f", counted from this resume{kept}" if resume else " (default 50)"))
+    shown = p.add_mutually_exclusive_group()
+    shown.add_argument("--quiet", action="store_true", help="do not show the steps while the agent works; only the result")
+    shown.add_argument("--verbose", action="store_true", help="show the steps and the full result of every tool call")
     p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run, sub-agents and earlier parts of a resumed run included" + (kept if resume else " (default 3,000,000)"))
 
 
@@ -70,11 +75,14 @@ def parser() -> argparse.ArgumentParser:
     r = sub.add_parser("resume", help="continue an interrupted run")
     r.add_argument("run_dir")
     _common(r, resume=True)
+    w = sub.add_parser("watch", help="follow a run from another terminal, from its start until it ends")
+    w.add_argument("run_dir")
+    w.add_argument("--verbose", action="store_true", help="also show the full result of every tool call")
     return p
 
 
 def report(result: Result, config: Config) -> None:
-    print(result.answer)
+    print(result.answer, flush=True)   # before the lines on standard error, so they arrive in this order
     u = result.usage
     err = sys.stderr
     cost = f", about ${u.cost_usd:.2f} at API prices" if u.cost_usd else ""
@@ -94,11 +102,24 @@ def report(result: Result, config: Config) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
+    if a.command == "watch":
+        run_dir = Path(a.run_dir)
+        if not (run_dir / "transcript.jsonl").exists():
+            print(f"harness: no run record in {run_dir}", file=sys.stderr)
+            return 2
+        try:
+            follow(run_dir, TerminalView(sys.stdout, level="verbose" if a.verbose else "normal"))
+        except KeyboardInterrupt:
+            return 130
+        return 0
+    level = "quiet" if a.quiet else "verbose" if a.verbose else "normal"
+    # The steps go to standard error, so standard output holds only the answer (for scripts and pipes).
+    listeners: list[Listener] = [TerminalView(sys.stderr, level=level, show_end=False)]
     try:
         model = make_model(a.model, a.allow_api_key)
         changes = {k: v for k, v in (("max_turns", a.max_turns), ("max_tokens", a.max_tokens)) if v is not None}
         if a.command == "resume":
-            agent = Agent.resume(model, a.run_dir, **changes)
+            agent = Agent.resume(model, a.run_dir, listeners=listeners, **changes)
             config = agent.config
             # These come from the run's record, not from this command line: say so before anything runs.
             taken = [f"workspace {agent.ctx.workspace.root}", f"mode {config.mode}"]
@@ -123,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                     config.report_dir = str(Path(a.out).resolve())
             if a.command == "code":
                 config.check, config.net, config.unsafe_shell = a.check, a.net, a.unsafe_shell
-            result = Agent(model, a.dir, config).run(a.task)
+            result = Agent(model, a.dir, config, listeners=listeners).run(a.task)
     except (ValueError, ModelError, OSError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 2

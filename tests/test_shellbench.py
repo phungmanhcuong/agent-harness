@@ -76,4 +76,5 @@ def test_status_line_shows_time_cost_and_changed_tests(ws: Path, tmp_path: Path,
     script.write_text(json.dumps(steps))
     assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}"]) == 0
     err = capsys.readouterr().err
-    assert " s, " in err.split("\n")[1] and "Test files changed by the agent: tests/test_app.py" in err
+    status = next(line for line in err.splitlines() if line.startswith("[done]"))
+    assert " s, " in status and "Test files changed by the agent: tests/test_app.py" in err
