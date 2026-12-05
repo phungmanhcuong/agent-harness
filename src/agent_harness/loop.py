@@ -159,7 +159,8 @@ class Agent:
         self._task = ""
         self._check_failures: list[str] = []
         self._person_messages: list[str] = []
-        self._lessons_shown: list[dict[str, Any]] = []
+        self._lessons_shown: list[dict[str, Any]] = []   # the lessons in the prompt
+        self._lessons_used: list[str] = []                # the ids the run used, for counting and lineage (kept on resume)
         # Code runs take snapshots of the project, so every change can be listed and undone.
         self.checkpoints: Checkpoints | None = Checkpoints(self.ctx.workspace.root, self.run_dir) if (
             _parent is None and self.mode.name == "code") else None
@@ -249,9 +250,11 @@ class Agent:
     def _store(self) -> LessonStore | None:
         """The project's lessons, or None (with the reason in the record) when they must not be used."""
         store = store_for(self.ctx.workspace.root)
-        if inside(store.path, self.ctx.workspace.root):
-            # The agent can change files in the project: it could approve its own lessons.
-            self.transcript.event("lessons_unavailable", reason=f"the lesson store would be inside the project ({store.path})")
+        ws = self.ctx.workspace
+        if any(inside(store.path, w) for w in (ws.root, *ws.write_roots)):
+            # The agent can change files there: it could approve its own lessons.
+            self.transcript.event("lessons_unavailable", reason=f"the lesson store would be inside the project or a folder "
+                                  f"the agent can write ({store.path})")
             return None
         return store
 
@@ -267,6 +270,7 @@ class Agent:
             self.transcript.event("lessons_unavailable", reason=str(e))
             return
         self._lessons_shown = chosen
+        self._lessons_used = [x["id"] for x in chosen]
         if chosen:
             self.transcript.event("lessons_used", ids=[x["id"] for x in chosen], texts=[x["text"] for x in chosen])
 
@@ -280,17 +284,23 @@ class Agent:
         store = found
         try:
             outcome = "done" if status == DONE else "failed" if status in (CHECK_FAILED, STUCK, TURN_LIMIT, TOKEN_LIMIT) else "other"
-            store.record_run(self.run_dir.name, self.mode.name, [x["id"] for x in self._lessons_shown], outcome)
+            store.record_run(self.run_dir.name, self.mode.name, list(self._lessons_used), outcome)
         except OSError as e:
             self.transcript.event("lessons_unavailable", reason=str(e))
             return
         if self.config.lessons != "on" or status != DONE:
             return   # no confirmed fix: nothing to learn
         evidence: list[dict[str, str]] = []
-        if self._check_failures and self.mode.name == "code" and self.result_changes is None:
+        changed = sorted({c["path"] for c in (self.result_changes or [])} | set(self.ctx.changed))   # snapshots and tool edits
+        code = self.mode.name == "code"
+        if self._check_failures and code and self.result_changes is None:
             self.transcript.event("lesson_skipped", reason="snapshots were off, so it is not known whether the fix changed a test")
+        elif self._check_failures and code and self.result_repositories:
+            self.transcript.event("lesson_skipped", reason="the project holds separate repositories whose files are not tracked, "
+                                  "so it is not known whether the fix changed a test")
+        elif self._check_failures and code and not changed:
+            self.transcript.event("lesson_skipped", reason="the check passed without any change, so it may be flaky")
         elif self._check_failures:
-            changed = [c["path"] for c in (self.result_changes or [])] or sorted(self.ctx.changed)
             if any(looks_like_test(p) for p in changed):
                 self.transcript.event("lesson_skipped", reason="the fix changed a test file, and a lesson could teach the agent to weaken tests")
             else:
@@ -334,14 +344,14 @@ class Agent:
             self.transcript.event("lesson_refused", reason=reason)
             return
         text = redact(text)
-        same = store.similar(text, self.mode.name)
+        same = store.similar(text, self.mode.name, ev["trust"])
         if same is not None:
             store.confirm(same["id"])
             self.transcript.event("lesson_confirmed", id=same["id"])
             return
         lid = store.add({"mode": self.mode.name, "text": text, "kind": ev["kind"], "trust": ev["trust"],
                          "evidence": {"run": self.run_dir.name, "task": redact(self._task)[:300], "problem": problem, "fix": fix},
-                         "from_lessons": [x["id"] for x in self._lessons_shown]})
+                         "from_lessons": list(self._lessons_used)})
         self.transcript.event("lesson_learned", id=lid, text=text, trust=ev["trust"], kind=ev["kind"])
 
     def ask_person(self, question: str) -> str:
@@ -406,6 +416,7 @@ class Agent:
         agent._steer.extend(PERSON + t for t in loaded.unread_messages)   # read before the run was cut, never given to the model
         agent._check_failures = list(loaded.check_failures)
         agent._person_messages = [m.text[len(PERSON):] for m in loaded.messages if m.role == "user" and m.text.startswith(PERSON)]
+        agent._lessons_used = list(loaded.lessons_used)   # counted and passed on as lineage even if no longer usable
         if loaded.lessons_used and config.lessons != "off" and not inside(store_for(root).path, root):
             # The same notes as before, by the same rules (the settings may have changed), unless the person has since
             # removed them.

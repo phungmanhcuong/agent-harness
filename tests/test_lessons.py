@@ -487,3 +487,94 @@ def test_lessons_added_by_runs_at_the_same_time_are_all_kept(ws: Path) -> None:
         list(pool.map(_add_ten, [(str(ws), k * 10) for k in range(4)]))
     rows = store_for(ws).all()
     assert len(rows) == 40 and len({x["id"] for x in rows}) == 40
+
+
+# -- review round 5 -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ['assert api_key == "live_secret_987"', "token := live_secret_987"])
+def test_secrets_after_double_equals_are_removed(raw: str) -> None:
+    assert "live_secret_987" not in redact(raw)
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_no_check_lesson_when_the_check_passed_without_any_change(ws: Path) -> None:
+    (ws / "flaky.txt").write_text("")
+    check = "python3 -c \"import os; n = os.path.getsize('flaky.txt'); open('flaky.txt', 'a').write('x'); assert n > 0\""
+    steps = [calls(call("read", path="src/app.py")), "Done", "Done"]          # no change at all, the check passes on try 2
+    events: list[dict[str, Any]] = []
+    Agent(Model(steps), ws, Config(mode="code", check=check), listeners=[lambda lb, row: events.append(row)]).run("q")
+    assert store_for(ws).all() == [] and any(e.get("name") == "lesson_skipped" for e in events)
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_test_edited_by_a_tool_counts_even_when_git_ignores_it(ws: Path) -> None:
+    (ws / ".gitignore").write_text("tests/\n")
+    (ws / "tests").mkdir()
+    (ws / "tests" / "test_x.py").write_text("assert False\n")
+    (ws / "src" / "money.py").write_text("x = 1\n")
+    steps = [calls(call("read", path="tests/test_x.py"), call("read", path="src/money.py")), "Done",
+             calls(call("write", path="tests/test_x.py", content="assert True\n"), call("edit", path="src/money.py", old="1", new="2")), "Done"]
+    Agent(Model(steps), ws, Config(mode="code", check="python3 tests/test_x.py")).run("q")
+    assert store_for(ws).all() == []
+
+
+def test_the_store_must_be_outside_every_folder_the_agent_can_write(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "reports"
+    monkeypatch.setenv("HARNESS_HOME", str(out))
+    events: list[dict[str, Any]] = []
+    a = Agent(Model(["Report written."]), ws, Config(mode="research", report_dir=str(out)), listeners=[lambda lb, row: events.append(row)])
+    a._task = "q"
+    a._choose_lessons()
+    assert any(e.get("name") == "lessons_unavailable" for e in events)
+
+
+def test_a_resumed_run_still_counts_a_lesson_that_became_doubtful(ws: Path) -> None:
+    store = store_for(ws)
+    lid = store.add({"mode": "explore", "text": "parse_config lives in src/app.py.", "kind": "person", "trust": "person", "evidence": {}})
+    a = Agent(Model([calls(call("list"))]), ws, Config(max_turns=1))
+    a.run("Where is parse_config defined?")
+    store.set_status(lid, "doubtful")
+    m = Model(["It is at src/app.py:4."])
+    b = Agent.resume(m, a.run_dir)
+    b.resume_run()
+    x = store.get(lid)
+    assert "parse_config lives" not in m.systems[0]                       # not shown any more ...
+    assert x is not None and (x["shown"], x["done"]) == (1, 1)           # ... but the run that used it still counts
+
+
+def test_approving_a_doubtful_lesson_again_starts_a_fresh_count(ws: Path) -> None:
+    store = store_for(ws)
+    lid = store.add({"mode": "code", "text": "T", "kind": "person", "trust": "person", "evidence": {}})
+    for i in range(3):
+        store.record_run(f"c{i}", "code", [lid], "failed")
+    assert store.get(lid)["status"] == "doubtful"  # type: ignore[index]
+    store.set_status(lid, "approved")
+    store.record_run("other", "code", [], "done")
+    assert store.get(lid)["status"] == "approved"  # type: ignore[index]
+
+
+def test_deleting_a_lesson_sends_what_was_learned_from_it_to_review(ws: Path) -> None:
+    store = store_for(ws)
+    a = store.add({"mode": "explore", "text": "A", "kind": "person", "trust": "person", "evidence": {}})
+    b = store.add({"mode": "explore", "text": "B", "kind": "person", "trust": "person", "evidence": {}, "from_lessons": [a]})
+    c = store.add({"mode": "explore", "text": "C", "kind": "person", "trust": "person", "evidence": {}, "from_lessons": [b]})
+    store.set_status(b, "review")
+    store.delete(a)
+    assert store.get(c)["status"] == "review"  # type: ignore[index]   # the cascade goes through the row already in review
+
+
+def test_a_persons_correction_is_not_swallowed_by_an_unusable_lesson(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "Config paths are relative to src/.", "kind": "check_then_fixed", "trust": "outside",
+               "evidence": {}})
+    box: list[Agent] = []
+
+    def first(_: object) -> Reply:
+        box[0].steer("Message from the person: config paths are relative to src/.")
+        return calls(call("list"))
+
+    a = Agent(Model([first, "It is at src/app.py:4."], lesson="Config paths are relative to src/."), ws, Config())
+    box.append(a)
+    a.run("q")
+    assert [x["trust"] for x in store.all()] == ["outside", "person"]

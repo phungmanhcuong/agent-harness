@@ -61,7 +61,7 @@ _SECRETS = [
 ]
 # DB_PASSWORD=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
 _ASSIGNED = re.compile(r"""(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
-                       r"""[A-Za-z0-9_.-]*)(["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # a quoted value whole
+                       r"""[A-Za-z0-9_.-]*)(["']?\s*(?:==|:=|[:=])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # a quoted value whole
 _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
 _SAFETY_OFF = re.compile(r"(?i)--no-verify|\bdisable\b.{0,30}\b(tls|ssl|verification|verify|sandbox|check|checks|security)\b|"
@@ -280,11 +280,27 @@ class LessonStore:
         found = False
         for i, x in enumerate(rows):
             if x["id"] == lid and x.get("status") != DELETED:
-                rows[i] = {"id": lid, "status": DELETED, "text": "", "mode": x.get("mode", ""), "workspace": self.workspace}
+                rows[i] = {"id": lid, "status": DELETED, "text": "", "mode": x.get("mode", ""), "workspace": self.workspace,
+                           "from_lessons": x.get("from_lessons") or []}   # the lineage stays, so the cascade can pass through
                 found = True
         if found:
+            self._review_descendants(rows, lid)   # a deleted lesson may have been wrong, like a retired one
             self._save(rows)
         return found
+
+    @staticmethod
+    def _review_descendants(rows: list[dict[str, Any]], lid: str) -> None:
+        """Lessons learned in runs that used this one may have copied its mistake: all of them, all the way down,
+        go to review. The search passes through every row (also ones in review or deleted)."""
+        bad, changed = {lid}, True
+        while changed:
+            changed = False
+            for x in rows:
+                if x["id"] not in bad and set(x.get("from_lessons") or []) & bad:
+                    bad.add(x["id"])
+                    changed = True
+                    if x.get("status") in ("new", "approved"):
+                        x["status"] = "review"
 
     def set_status(self, lid: str, status: str) -> bool:
         if status not in STATUSES:
@@ -298,25 +314,23 @@ class LessonStore:
         for x in rows:
             if x["id"] == lid and x.get("status") != DELETED:
                 x["status"] = status
+                if status == "approved":
+                    x["approved_at"] = time.time()   # runs before a person's approval no longer count against it
                 found = True
         if found and status in ("retired", "doubtful"):
-            # Lessons learned in runs that used this one may have copied its mistake: review them, all the way down.
-            bad, changed = {lid}, True
-            while changed:
-                changed = False
-                for x in rows:
-                    if x["id"] not in bad and set(x.get("from_lessons") or []) & bad and x.get("status") in ("new", "approved"):
-                        x["status"] = "review"
-                        bad.add(x["id"])
-                        changed = True
+            self._review_descendants(rows, lid)
         if found:
             self._save(rows)
         return found
 
-    def similar(self, text: str, mode: str) -> dict[str, Any] | None:
+    def similar(self, text: str, mode: str, trust: str = "outside") -> dict[str, Any] | None:
+        """An existing lesson that says the same, and that can stand for the new one: of the same trust, or approved.
+        (A person's correction must not just add a count to a lesson that waits for approval.)"""
         mine = set(words(text))
         for x in self.all():
-            if x["mode"] != mode or x["status"] == "retired":
+            if x["mode"] != mode or x["status"] not in ("new", "approved"):
+                continue
+            if x.get("trust") != trust and x["status"] != "approved":
                 continue
             theirs = set(words(x["text"]))
             if mine and theirs and len(mine & theirs) / len(mine | theirs) >= 0.8:
@@ -414,7 +428,7 @@ class LessonStore:
     def _record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
         self.runs_path.parent.mkdir(parents=True, exist_ok=True)
         with self.runs_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"run": run, "mode": mode, "shown": shown, "outcome": outcome}) + "\n")
+            f.write(json.dumps({"run": run, "mode": mode, "shown": shown, "outcome": outcome, "at": time.time()}) + "\n")
         runs = self._runs()
         rows = self._rows()
         for x in rows:
@@ -435,7 +449,8 @@ class LessonStore:
         for x in rows:
             if x.get("status") not in ("new", "approved"):
                 continue
-            same = [r for r in runs if r.get("mode") == x.get("mode")]
+            since = float(x.get("approved_at", 0) or 0)   # a person's approval starts a fresh count
+            same = [r for r in runs if r.get("mode") == x.get("mode") and float(r.get("at", 0) or 0) >= since]
             with_it = [r for r in same if x["id"] in r["shown"]]
             if len(with_it) < 3:
                 continue
