@@ -514,3 +514,129 @@ def test_after_a_resume_a_hand_written_stop_without_a_time_counts(ws: Path) -> N
         f.write(json.dumps({"type": "stop"}) + "\n")
     b._read_inbox()
     assert b._stop_requested.is_set()
+
+
+# -- review round 7 (the loop) ----------------------------------------------------------------------------
+
+
+def _ctrl_c(agent: Agent, stop: bool = False) -> None:
+    """What Ctrl-C does, in the right order: ask for the pause (or stop) first, then cancel the running command."""
+    agent.stop() if stop else agent.pause()
+    agent.ctx.cancel.set()
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_check_you_interrupt_does_not_count_as_failed(ws: Path) -> None:
+    box: list[Agent] = []
+    events: list[str] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        events.append(str(row.get("name") or row.get("type")))
+        m = row.get("message") or {}
+        if row.get("type") == "message" and m.get("role") == "assistant" and not m.get("tool_calls") and events.count("interrupted") == 0:
+            events.append("interrupted")
+            threading.Timer(0.3, lambda: _ctrl_c(box[0])).start()   # Ctrl-C while the end check runs
+        if row.get("name") == "paused":
+            post(box[0], {"type": "resume"})
+
+    a = Agent(FakeModel(["Done.", "Done."]), ws, Config(mode="code", check="sleep 2"), listeners=[listen])
+    box.append(a)
+    assert a.run("q").status == DONE
+    assert "check_failed" not in events and a._check_failures == []
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_stop_that_kills_the_check_ends_the_run_as_stopped(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        m = row.get("message") or {}
+        if row.get("type") == "message" and m.get("role") == "assistant" and not m.get("tool_calls"):
+            threading.Timer(0.3, lambda: _ctrl_c(box[0], stop=True)).start()
+
+    a = Agent(FakeModel(["Done."]), ws, Config(mode="code", check="sleep 2", check_rounds=0), listeners=[listen])
+    box.append(a)
+    assert a.run("q").status == STOPPED
+
+
+def test_ctrl_c_asks_for_the_pause_before_it_cancels() -> None:
+    from agent_harness.cli import interrupt
+    calls_seen: list[str] = []
+
+    class Fake:
+        class ctx:
+            class cancel:
+                @staticmethod
+                def set() -> None:
+                    calls_seen.append("cancel")
+
+        def pause(self) -> None:
+            calls_seen.append("pause")
+
+        def stop(self) -> None:
+            calls_seen.append("stop")
+
+    presses: list[float] = []
+    interrupt(Fake(), presses, lambda text: None)   # type: ignore[arg-type]
+    interrupt(Fake(), presses, lambda text: None)   # type: ignore[arg-type]
+    assert calls_seen == ["pause", "cancel", "stop", "cancel"]
+
+
+def test_a_new_pause_while_a_sub_agent_waits_shows_as_paused(ws: Path) -> None:
+    rows: list[str] = []
+    root = Agent(FakeModel(["x"]), ws, Config(), listeners=[lambda lb, row: rows.append(str(row.get("name")))])
+    child = Agent(FakeModel(["x"]), ws, Config(), _parent=root)
+    root._pause_requested.set()
+    t = threading.Thread(target=child._hold_for_sub, daemon=True)
+    t.start()
+    import time as clock
+    end = clock.time() + 2
+    while rows.count("paused") < 1 and clock.time() < end:
+        clock.sleep(0.05)
+    with root._inbox_lock:
+        root.paused = False                          # another sub-agent left the pause; a new pause is already asked for
+    while rows.count("paused") < 2 and clock.time() < end + 2:
+        clock.sleep(0.05)
+    root._resume_requested.set()
+    root.paused = True
+    t.join(3)
+    assert rows.count("paused") == 2
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_files_the_end_check_writes_are_in_the_change_list(ws: Path) -> None:
+    a = Agent(FakeModel(["Done."]), ws, Config(mode="code", check="echo formatted > fmt.txt"))
+    r = a.run("q")
+    assert r.changes is not None and "fmt.txt" in [c["path"] for c in r.changes]
+
+
+def test_after_answering_a_question_a_later_pause_can_be_continued() -> None:
+    posted: list[dict[str, Any]] = []
+    state: dict[str, Any] = {"paused": True, "question": None}
+    box = TerminalInput(posted.append, lambda: state["question"], lambda: bool(state["paused"]), lambda s: None)
+    box.handle("")                                                       # continue the first pause
+    state.update(paused=False, question={"id": "q1", "kind": "question", "shown_at": 0.0})
+    box.handle("Postgres")                                               # answer a question
+    state.update(paused=True, question=None)                             # a new pause
+    box.handle("")
+    assert [p["type"] for p in posted] == ["resume", "answer", "resume"]
+
+
+def test_a_sentence_typed_as_a_question_appears_is_sent_and_a_bare_answer_is_named() -> None:
+    import time as clock
+    posted: list[dict[str, Any]] = []
+    shown: list[str] = []
+    just_now = {"id": "t2-0", "kind": "edit", "shown_at": clock.time()}
+    box = TerminalInput(posted.append, lambda: just_now, lambda: False, shown.append)
+    box.handle("no need to update docs")
+    box.handle("y")
+    assert posted == [{"type": "message", "text": "no need to update docs"}]
+    assert "'y'" in shown[-1] and "not used" in shown[-1]
+
+
+def test_a_clock_that_jumps_back_does_not_block_answers() -> None:
+    import time as clock
+    posted: list[dict[str, Any]] = []
+    later = {"id": "t2-0", "kind": "edit", "shown_at": clock.time() + 30}   # the clock went back 30 s after it was shown
+    TerminalInput(posted.append, lambda: later, lambda: False, lambda s: None).handle("y")
+    assert posted == [{"type": "answer", "id": "t2-0", "answer": "yes"}]

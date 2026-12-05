@@ -88,6 +88,11 @@ def new_run_dir(root: Path, mode: str) -> Path:
     raise RuntimeError("cannot create a run folder")
 
 
+def _rel(path: str) -> str:
+    """A tool's path as the snapshots name it: relative to the project, no "./"."""
+    return os.path.normpath(path) if path else ""   # "./src/a.py" -> "src/a.py"; ".gitignore" stays as it is
+
+
 def _at(entry: dict[str, Any]) -> float:
     """An inbox entry's time, or 0 when it has none that makes sense (a hand-written line can hold anything)."""
     v = entry.get("at")
@@ -168,7 +173,7 @@ class Agent:
         self._inbox_lock = threading.Lock()
         self._executed: set[str] = set()          # ids of tool calls that really ran (not refused, held or malformed)
         self._failure_commit: str | None = None   # the snapshot at the first failed check
-        self._fixed_after_failure = False         # an edit or write ran in a step after a failed check
+        self._fix_paths: set[str] = set()         # files edited in steps after a failed check
         self._task = ""
         self._check_failures: list[str] = []
         self._person_messages: list[str] = []
@@ -311,8 +316,9 @@ class Agent:
         elif self._check_failures and code and self.result_repositories:
             self.transcript.event("lesson_skipped", reason="the project holds separate repositories whose files are not tracked, "
                                   "so it is not known whether the fix changed a test")
-        elif self._check_failures and code and not self._fixed_after_failure:
-            self.transcript.event("lesson_skipped", reason="no file was edited after the check failed, so it may be flaky")
+        elif self._check_failures and code and not (set(self._changes_after_failure()) & self._fix_paths):
+            self.transcript.event("lesson_skipped", reason="no file edited after the check failed is still changed, so it may be "
+                                  "flaky (or the edit was undone)")
         elif self._check_failures:
             if any(looks_like_test(p) for p in changed):
                 self.transcript.event("lesson_skipped", reason="the fix changed a test file, and a lesson could teach the agent to weaken tests")
@@ -445,7 +451,9 @@ class Agent:
         agent._questions = loaded.questions
         agent._steer.extend(PERSON + t for t in loaded.unread_messages)   # read before the run was cut, never given to the model
         agent._check_failures = list(loaded.check_failures)
-        agent._person_messages = [m.text[len(PERSON):] for m in loaded.messages if m.role == "user" and m.text.startswith(PERSON)]
+        agent._person_messages = list(loaded.person_messages)   # from every message row, also before a compaction
+        agent._failure_commit = loaded.failure_commit
+        agent._fix_paths = set(loaded.fix_paths)
         agent._lessons_used = list(loaded.lessons_used)   # counted and passed on as lineage even if no longer usable
         found = agent._store() if loaded.lessons_used and config.lessons != "off" else None
         if found is not None:
@@ -563,6 +571,17 @@ class Agent:
                 if self.ctx.cancel.is_set() and not self._pause_requested.is_set():
                     self.ctx.cancel.clear()   # a cancel meant for an earlier command must not stop the check
                 problems = self._end_check(answer)
+                if self.ctx.cancel.is_set():
+                    # The person cancelled the check (Ctrl-C): its result is not a verdict on the work, and no round is used.
+                    self._read_inbox()
+                    if self._stop_requested.is_set():
+                        status = STOPPED
+                        break
+                    self._wait_while_paused()
+                    self.ctx.cancel.clear()
+                    continue   # the model is asked again, and the check runs again
+                if self.mode.name == "code" and self.config.check:
+                    self._snapshot_files("after the end check")   # a check that formats or generates files changes the project
                 self._read_inbox()
                 if self._steer:
                     continue  # a message arrived while the check ran
@@ -594,9 +613,9 @@ class Agent:
                 self._add(m)
             if any(tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK) for tc in calls):
                 self._snapshot_files(f"after step {self.usage.model_calls}")
-            if self._check_failures and any(tc.name in self.tools and self.tools[tc.name].kind == WRITE and not m.is_error
-                                            for tc, m in zip(calls, results, strict=True)):
-                self._fixed_after_failure = True   # an edit in a step after a failed check: a fix, not just a re-run
+            if self._check_failures:   # files edited in a step after a failed check: candidates for the fix
+                self._fix_paths |= {_rel(str(tc.args.get("path", ""))) for tc, m in zip(calls, results, strict=True)
+                                    if tc.name in self.tools and self.tools[tc.name].kind == WRITE and not m.is_error}
             self._note_self_checks(calls, results)
             self._read_inbox()
             self._wait_while_paused()
@@ -803,25 +822,21 @@ class Agent:
         while the run is paused. True if the person stopped the run."""
         root = self._root()
         root._read_inbox()
-        if root._pause_requested.is_set() and not root._stop_requested.is_set():
+        while root._pause_requested.is_set() and not root._stop_requested.is_set():
             with root._inbox_lock:
                 if not root._pause_requested.is_set() or root._stop_requested.is_set():
-                    return root._stop_requested.is_set()   # the pause ended just now (another sub-agent left it)
-                first = not root.paused
+                    break   # the pause ended just now (another sub-agent left it)
+                newly = not root.paused
                 root.paused = True
-            if first:
-                root.transcript.event("paused")
-            while True:
-                while root._pause_requested.is_set() and not (root._resume_requested.is_set() or root._stop_requested.is_set()):
-                    time.sleep(0.1)
-                    root._read_inbox()
-                if not root._pause_requested.is_set() and not root.paused:
-                    break   # another sub-agent has already left the pause
-                if root._leave_pause():
-                    if not root._stop_requested.is_set():
-                        root.transcript.event("resumed_by_person")
-                    break
-                time.sleep(0.1)   # never spin
+            if newly:
+                root.transcript.event("paused")   # also a new pause right after another sub-agent left the last one
+            while (root._pause_requested.is_set() and root.paused
+                   and not (root._resume_requested.is_set() or root._stop_requested.is_set())):
+                time.sleep(0.1)
+                root._read_inbox()
+            if root._leave_pause() and not root._stop_requested.is_set():
+                root.transcript.event("resumed_by_person")
+            time.sleep(0.05)   # never spin
         return root._stop_requested.is_set()
 
     def _note_self_checks(self, calls: tuple[ToolCall, ...], results: list[Message]) -> None:
@@ -834,7 +849,10 @@ class Agent:
             if not m.is_error or tc.id not in self._executed:
                 continue   # a call that never ran (refused, held, bad arguments) says nothing about the check
             command = str(tc.args.get("command", "")).strip()
-            is_check = command == check or (command.startswith(check) and command[len(check)] in " \t;&|")   # maybe with arguments
+            rest = command[len(check):]
+            # The check command itself, maybe with more arguments, but nothing chained after it ("pytest && mypy" is not it).
+            is_check = command == check or (command.startswith(check) and rest[:1] in (" ", "\t")
+                                            and not any(c in rest for c in ";&|<>$`\n("))
             if tc.name == "check" or (tc.name == "shell" and is_check):
                 text = redact(m.text)   # secrets out before any cut: a cut can split one so that no pattern matches it
                 self._note_failure(text[-2000:])

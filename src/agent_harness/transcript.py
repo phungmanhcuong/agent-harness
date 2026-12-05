@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import time
 from collections.abc import Callable
@@ -76,7 +77,10 @@ class Loaded:
     questions: int = 0
     lessons_used: list[str] = field(default_factory=list)
     check_failures: list[str] = field(default_factory=list)
-    unread_messages: list[str] = field(default_factory=list)   # read from the inbox but never given to the model        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
+    unread_messages: list[str] = field(default_factory=list)   # read from the inbox but never given to the model
+    person_messages: list[str] = field(default_factory=list)   # the person's messages, from every row (also before a compaction)
+    failure_commit: str | None = None                           # the snapshot at the first failed check
+    fix_paths: list[str] = field(default_factory=list)          # files edited after the first failed check        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
     checkpoints_stopped: str = ""   # why snapshots stopped after the first one, if they did: later changes are not known
     undone: bool = False
@@ -134,6 +138,8 @@ def load(path: Path) -> Loaded:
     out = Loaded({}, [], None)
     read_texts: list[str] = []
     given_texts: list[str] = []
+    paths_by_call: dict[str, str] = {}
+    failed_yet = False
     lines = path.read_bytes().split(b"\n")
     while lines and not lines[-1].strip():
         lines.pop()
@@ -153,6 +159,16 @@ def load(path: Path) -> Loaded:
                 out.end = row
             if kind == "event" and row.get("name") == "checkpoint" and isinstance(row.get("commit"), str):
                 out.checkpoints.append(row["commit"])
+            if kind == "event" and row.get("name") in ("check_failed", "self_check_failed") and out.failure_commit is None:
+                out.failure_commit = out.checkpoints[-1] if out.checkpoints else None
+                failed_yet = True
+            if kind == "event" and row.get("name") == "tool_start" and isinstance(row.get("args"), dict):
+                paths_by_call[str(row.get("id"))] = str(row["args"].get("path", ""))
+            if (kind == "event" and row.get("name") == "tool_end" and failed_yet and row.get("ok") is True
+                    and row.get("tool") in ("edit", "write") and paths_by_call.get(str(row.get("id")))):
+                p = os.path.normpath(paths_by_call[str(row.get("id"))])
+                if p not in out.fix_paths:
+                    out.fix_paths.append(p)
             if kind == "event" and row.get("name") == "checkpoints_off" and out.checkpoints:
                 out.checkpoints_stopped = str(row.get("reason", "")) or "unknown reason"
             if kind == "event" and row.get("name") == "undone":
@@ -163,6 +179,8 @@ def load(path: Path) -> Loaded:
                 out.lessons_used = [str(i) for i in row["ids"]]
             if kind == "event" and row.get("name") == "check_failed" and isinstance(row.get("problems"), list):
                 out.check_failures.append("\n".join(str(p) for p in row["problems"]))
+            if kind == "event" and row.get("name") == "self_check_failed":   # a check the agent ran itself
+                out.check_failures.append(str(row.get("output", "")))
             if kind == "event" and row.get("name") == "inbox_read" and isinstance(row.get("messages"), list):
                 read_texts.extend(str(x) for x in row["messages"])
             if kind == "message" and isinstance(row.get("message"), dict) and row["message"].get("role") == "user":
@@ -188,6 +206,7 @@ def load(path: Path) -> Loaded:
         raise ValueError(f"{path}: no start line; not a transcript")
     # Messages read from the inbox but never given to the model (the run was cut in between): a resume gives them.
     given = [t[len(PERSON):] for t in given_texts if t.startswith(PERSON)]
+    out.person_messages = list(given)
     for text in read_texts:
         if text in given:
             given.remove(text)

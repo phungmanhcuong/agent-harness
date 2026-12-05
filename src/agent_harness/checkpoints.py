@@ -40,7 +40,15 @@ EMPTY_REPO = re.compile(r"'([^']+?)/?' does not have a commit checked out")
 
 
 class CheckpointError(Exception):
-    pass
+    def __init__(self, message: str, stderr: str = "") -> None:
+        super().__init__(message)
+        self.stderr = stderr   # git's whole message (the exception text is cut short for display)
+
+
+def copy_index(src: Path, dst: Path) -> None:
+    """Copy a git index with its file time. Git uses that time to tell which files may have changed since the index
+    was written; a newer time would make it skip a file edited in the same second (git's "racy" check)."""
+    shutil.copy2(src, dst)
 
 
 def store_dir(root: Path, base: Path | None = None) -> Path:
@@ -70,12 +78,17 @@ class Checkpoints:
         self.last: str | None = None
         self.seeded = False
         self.left_out: list[str] = []
+        if self.exclude.exists():   # a later Checkpoints for the same run (undo) keeps the folders left out before
+            for line in self.exclude.read_text(encoding="utf-8").splitlines():
+                if len(line) > 2 and line.startswith("/") and line.endswith("/"):
+                    self.left_out.append(re.sub(r"\\(.)", r"\1", line[1:-1]))
 
     def _git(self, *args: str, data: bytes | None = None, index: Path | None = None) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update({"GIT_DIR": str(self.git_dir), "GIT_WORK_TREE": str(self.root), "GIT_INDEX_FILE": str(index or self.index),
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
                     "GIT_LITERAL_PATHSPECS": "1",   # a file named a[1].py is that file, not a pattern that also matches a1.py
+                    "LC_ALL": "C", "LANGUAGE": "C",   # git's messages in English: EMPTY_REPO matches one of them
                     "GIT_AUTHOR_NAME": "agent-harness", "GIT_AUTHOR_EMAIL": "harness@localhost",
                     "GIT_COMMITTER_NAME": "agent-harness", "GIT_COMMITTER_EMAIL": "harness@localhost"})
         # The person's own ignore file is never read; this run's list of left-out folders is.
@@ -86,7 +99,8 @@ class Checkpoints:
         except (OSError, subprocess.TimeoutExpired) as e:
             raise CheckpointError(f"git {args[0]}: {e}") from e
         if out.returncode != 0:
-            raise CheckpointError(f"git {args[0]}: {out.stderr.decode(errors='replace').strip()[:300]}")
+            full = out.stderr.decode(errors="replace").strip()
+            raise CheckpointError(f"git {args[0]}: {full[:300]}", full)
         return out.stdout.decode("utf-8", errors="replace")
 
     def _init(self) -> None:
@@ -107,7 +121,7 @@ class Checkpoints:
                 self._git("add", "-A", "--", ".", index=target)
                 return
             except CheckpointError as e:
-                found = EMPTY_REPO.search(str(e))
+                found = EMPTY_REPO.search(e.stderr or str(e))
                 if not found or found.group(1) in self.left_out:
                     raise
                 self.left_out.append(found.group(1))
@@ -121,9 +135,10 @@ class Checkpoints:
         target = index or self.index
         target.parent.mkdir(parents=True, exist_ok=True)
         if index is None and not self.index.exists() and self.seed.exists():
-            shutil.copyfile(self.seed, self.index)
+            copy_index(self.seed, self.index)
             self.seeded = True
             try:
+                self._forget_ignored(target)   # a file ignored since the last run is not snapshotted any more
                 self._add(target)
             except CheckpointError:
                 self.index.unlink(missing_ok=True)   # a damaged shared index: start this run without it
@@ -143,7 +158,7 @@ class Checkpoints:
             # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
             fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
             os.close(fd)
-            shutil.copyfile(self.index, part)
+            copy_index(self.index, Path(part))
             os.replace(part, self.seed)
         except (CheckpointError, OSError) as e:
             self.ok, self.reason = False, str(e)
@@ -152,6 +167,12 @@ class Checkpoints:
             self.start = commit
         self.last = commit
         return commit
+
+    def _forget_ignored(self, index: Path) -> None:
+        ignored = [p for p in self._git("ls-files", "-i", "-c", "--exclude-standard", "-z", index=index).split("\0") if p]
+        if ignored:
+            self._git("rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul",
+                      data="\0".join(ignored).encode(), index=index)
 
     def changed_paths(self, a: str, b: str, index: Path | None = None) -> list[str]:
         """Only which paths differ (cheaper than changes(): no line counts)."""
@@ -257,6 +278,8 @@ def undo(run_dir: Path, force: bool = False) -> str:
                          "not known. Nothing was undone. Use --force to put back only what the snapshots show.")
     root = run_dir.parents[2]
     cp = Checkpoints(root, run_dir)
+    if not cp.ok:   # git is missing, or the snapshot store would be inside the project (where the project controls it)
+        raise ValueError(f"undo is not possible: {cp.reason}. Nothing was undone.")
     # A fresh index of its own each time (no lock left by an interrupted undo can block the next one), starting from
     # the run's index: only files changed since are read again, and a file the run tracked stays tracked.
     fd, name = tempfile.mkstemp(prefix="undo-", suffix=".index", dir=run_dir)
@@ -264,7 +287,7 @@ def undo(run_dir: Path, force: bool = False) -> str:
     index = Path(name)
     try:
         if cp.index.exists():
-            shutil.copyfile(cp.index, index)
+            copy_index(cp.index, index)
         else:
             index.unlink()
         start, last = loaded.checkpoints[0], loaded.checkpoints[-1]

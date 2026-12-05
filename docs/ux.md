@@ -45,6 +45,7 @@ Every step appears as one short line while the agent works, in the terminal by d
   message sent while the model writes its final answer is read too: the run goes on instead of ending.
 - **Ctrl-C** stops the command that is running, pauses after it, and the rest of that step waits. Then: press Enter
   to continue, type a message (it is sent, and the run continues), or type `/stop`. Ctrl-C twice stops at once.
+  A check stopped by Ctrl-C does not count as failed: it runs again when you continue.
 - **`/stop`** works at any moment, also while a question waits. A stop beats an answer that came with it.
 - **From another terminal or a script:** `harness say RUN_DIR "message"`, and `harness say RUN_DIR --stop`.
 - A stopped run has the status `stopped` and can be resumed (`harness resume RUN_DIR`). Messages that were read but
@@ -69,7 +70,8 @@ edit, new file and command, and shows what will happen:
 - A "no" goes back to the model with your reason: "the person said no to this edit. Their reason: ... Do not make the
   same change another way." `no need to touch docs` keeps the whole sentence as the reason.
 - A line typed in the 0.8 seconds after a question appears is not taken as its answer: it was meant for something
-  else. A question is shown before it can be answered.
+  else. You are told: a bare `y` or `n` is not used, and a sentence is sent as a message. A question is shown
+  before it can be answered.
 - While a question is open, a line that is an answer answers it: `y`, `yes`, `n`, `no`, `a`, `s`, or `n` / `no`
   followed by a reason (so "no rush, also check the tests" is a no, with that sentence as the reason). Any other line
   is sent as a message, and the question stays open.
@@ -95,9 +97,9 @@ edit, new file and command, and shows what will happen:
 - The end of the run lists every change: `Changed: shop/cart.py (+1 −1), made.txt (new, +1)`.
 - `harness undo RUN_DIR` puts everything back. It refuses (unless `--force`) when a file was changed again after the
   run, when putting a file back would delete something that is not the run's, or when snapshots stopped during the
-  run. It never follows a link out of the project.
+  run. It never follows a link out of the project, and never runs if the snapshot store would be inside the project.
 - Not covered, and said so at the end of the run: files that git ignores (such as `.env`) and files inside another
-  repository in the project.
+  repository in the project. Not said at the end: a folder that the run turns into its own repository.
 
 ## 6. The summary at the end
 

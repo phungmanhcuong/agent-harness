@@ -168,16 +168,7 @@ def talking(agent: Agent, view: TerminalView, someone_there: bool) -> Iterator[N
     presses: list[float] = []
 
     def on_interrupt(signum: int, frame: Any) -> None:
-        presses.append(time.monotonic())
-        agent.ctx.cancel.set()          # a running command stops at once
-        if len(presses) == 1:
-            agent.pause()
-            view.note("⏸  Pausing after this step (a running command is cancelled). Ctrl-C again stops the run.")
-        elif len(presses) == 2:
-            agent.stop()
-            view.note("⏹  Stopping after this step. Ctrl-C again quits at once.")
-        else:
-            raise KeyboardInterrupt
+        interrupt(agent, presses, view.note)
 
     try:
         old = signal.signal(signal.SIGINT, on_interrupt)
@@ -188,6 +179,22 @@ def talking(agent: Agent, view: TerminalView, someone_there: bool) -> Iterator[N
         yield
     finally:
         signal.signal(signal.SIGINT, old)
+
+
+def interrupt(agent: Agent, presses: list[float], note: Callable[[str], None]) -> None:
+    """Ctrl-C: the first press pauses, the second stops, the third quits. The pause or stop is asked for before the
+    running command is cancelled, so the harness never takes the cancel for a leftover one and clears it."""
+    presses.append(time.monotonic())
+    if len(presses) == 1:
+        agent.pause()
+        agent.ctx.cancel.set()          # a running command stops at once
+        note("⏸  Pausing after this step (a running command is cancelled). Ctrl-C again stops the run.")
+    elif len(presses) == 2:
+        agent.stop()
+        agent.ctx.cancel.set()
+        note("⏹  Stopping after this step. Ctrl-C again quits at once.")
+    else:
+        raise KeyboardInterrupt
 
 
 def lessons_command(action: str, lid: str, folder: Path) -> int:

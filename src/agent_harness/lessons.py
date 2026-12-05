@@ -61,7 +61,7 @@ _SECRETS = [
 ]
 # DB_PASSWORD=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
 _ASSIGNED = re.compile(r"""(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
-                       r"""[A-Za-z0-9_.-]*)(["']?\s*(?:==|:=|[:=])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # a quoted value whole
+                       r"""[A-Za-z0-9_.-]*)(["']?\]?\s*(?:==|:=|[:=])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # also env["X_PASSWORD"] = "..."   # a quoted value whole
 _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
 _SAFETY_OFF = re.compile(r"(?i)--no-verify|\bdisable\b.{0,30}\b(tls|ssl|verification|verify|sandbox|check|checks|security)\b|"
@@ -78,7 +78,7 @@ _BOILERPLATE = frozenset(["error", "errors", "failed", "fail", "fails", "failure
                           "check", "command", "output", "ended", "pytest", "unittest", "python", "python3", "harness", "round"])
 _NAMED_FILES = "Makefile|Dockerfile|Justfile|Rakefile|Gemfile|Procfile|Vagrantfile|Containerfile"
 _PATHLIKE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z]\w*|[\w.-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|rb|json|toml|yaml|yml|md"
-                       rf"|cfg|ini|txt|sh|sql|html|css)|{_NAMED_FILES})\b")
+                       rf"|cfg|ini|txt|sh|sql|html|css)|{_NAMED_FILES})\b(?!\s*\()")   # not a call such as response.json()
 
 
 def home() -> Path:
@@ -140,6 +140,13 @@ def words(text: str, boilerplate: bool = False) -> list[str]:
         if "_" in w:   # parse_config also matches "parse" and "config"
             out += [p for p in w.split("_") if len(p) > 1 and p not in _STOP and not (boilerplate and p in _BOILERPLATE)]
     return out
+
+
+_NEGATION = re.compile(r"(?i)\b(not|no|never|don't|dont|doesn't|isn't|aren't|won't|can't|cannot|without|avoid)\b")
+
+
+def _negated(text: str) -> bool:
+    return bool(_NEGATION.search(text))
 
 
 def paths_in(text: str) -> list[str]:
@@ -328,6 +335,8 @@ class LessonStore:
         (A person's correction must not just add a count to a lesson that waits for approval.)"""
         mine = set(words(text))
         for x in self.all():
+            if _negated(text) != _negated(x["text"]):
+                continue   # "do not use X" is never the same lesson as "use X", however many words they share
             if x["mode"] != mode or x["status"] not in ("new", "approved"):
                 continue
             if x.get("trust") != trust and x["status"] != "approved":
@@ -449,7 +458,7 @@ class LessonStore:
     @staticmethod
     def _doubtful(rows: list[dict[str, Any]], runs: list[dict[str, Any]]) -> list[str]:
         out = []
-        known_bad = {x["id"] for x in rows if x.get("status") in ("doubtful", "retired")}
+        known_bad = {x["id"] for x in rows if x.get("status") in ("doubtful", "retired", "review", DELETED)}
         for x in rows:
             if x.get("status") not in ("new", "approved"):
                 continue

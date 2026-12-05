@@ -171,3 +171,22 @@ def test_the_approval_text_is_shown_strictly_left_to_right(live: WebPage) -> Non
     body = _get(live, "/")[2].decode()
     # Right-to-left letters cannot move parts of a command around: every character shows in the order it runs.
     assert "#approval-shown{unicode-bidi:bidi-override;direction:ltr}" in body
+
+
+# -- review round 7 -----------------------------------------------------------------------------------------
+
+
+def test_a_two_word_request_line_gets_a_proper_reply(live: WebPage) -> None:
+    assert raw(live, b"GET /\r\n\r\n").startswith(b"HTTP/1.1 4")
+
+
+def test_an_open_page_stays_counted_where_select_poll_does_not_exist(live: WebPage, monkeypatch: pytest.MonkeyPatch) -> None:
+    import select
+    monkeypatch.delattr(select, "poll", raising=False)                # as on Windows
+    s = socket.create_connection(("127.0.0.1", live.port), timeout=2)
+    s.sendall(f"GET /events HTTP/1.1\r\nHost: 127.0.0.1:{live.port}\r\nX-Harness-Key: {live.key}\r\n\r\n".encode())
+    s.recv(4096)
+    time.sleep(1.5)
+    still = live.streams
+    s.close()
+    assert still == 1

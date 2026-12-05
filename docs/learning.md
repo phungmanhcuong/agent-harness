@@ -42,8 +42,9 @@ No lesson is written when:
 - the run ended `stuck`, at a limit, or was stopped: nothing was confirmed;
 - the fix changed a test file: a lesson could teach the agent to weaken tests;
 - in code mode, the snapshots were off: then nobody knows whether the fix changed a test;
-- no file was edited after the check failed: the check may simply be flaky;
-- the "failure" was an empty reply, or a check that never ran (refused, paused);
+- no file edited after the check failed is still changed (none was edited, or the edit was undone): the check may
+  simply be flaky;
+- the "failure" was an empty reply, or a check that never ran (refused, paused) or that you stopped with Ctrl-C;
 - the writer answers `NONE`, or its lesson fails the filter below.
 
 One extra model call writes each lesson, at most 3 per run. The same lesson twice is kept once, with a count.

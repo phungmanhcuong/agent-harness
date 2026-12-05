@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import stat
 from typing import Any
 
 from ..tools import Context
@@ -57,7 +58,10 @@ def preview(ctx: Context, kind: str, args: dict[str, Any]) -> str:
     old: str | None = None
     if full.exists():
         try:
-            size = full.stat().st_size
+            st = full.stat()
+            if not stat.S_ISREG(st.st_mode):   # reading a named pipe or a device could block for ever
+                return visible(f"{kind} {path}: not a regular file, so the change cannot be shown")
+            size = st.st_size
             if size > MAX_BYTES or len(content) > MAX_BYTES:
                 return visible(f"{kind} {path}: the file is {max(size, len(content)) / 1e6:.1f} MB, too large to show the change here")
             # Read as the edit tool reads: bytes, no newline translation (read_text would turn \r\n into \n).
@@ -68,6 +72,12 @@ def preview(ctx: Context, kind: str, args: dict[str, Any]) -> str:
         if old is None:
             return visible(f"edit {path} (the file does not exist, so there is nothing to change)")
         a, b = str(args.get("old", "")), str(args.get("new", ""))
+        if not a:
+            return visible(f"edit {path}: the text to replace is empty, so the edit tool will refuse this edit")
+        count = old.count(a) if args.get("replace_all") else min(1, old.count(a))
+        result = len(old) + count * (len(b) - len(a))   # measured first: a huge result is never built
+        if result > MAX_BYTES or len(b) > MAX_BYTES:
+            return visible(f"edit {path}: the result would be {result / 1e6:.1f} MB, too large to show the change here")
         new = old.replace(a, b) if args.get("replace_all") else old.replace(a, b, 1)
         return visible(_diff(old, new, path))
     if old is not None:

@@ -67,6 +67,8 @@ class TerminalInput:
 
     def handle(self, line: str) -> None:
         text = line.strip()
+        if not self.paused():
+            self._resumed = False   # here, at the top: every path below may return early
         if text == "/stop":   # works at any moment, also while a question waits
             self.post({"type": "stop"})
             return
@@ -75,11 +77,14 @@ class TerminalInput:
             self._answered = None
         elif question.get("id") == self._answered:
             question = None   # answered from here; the loop has not taken the answer yet, so this line is a message
-        if question and time.time() - float(question.get("shown_at", 0) or 0) < GUARD:
+        if question and 0 <= time.time() - float(question.get("shown_at", 0) or 0) < GUARD:   # (a clock that went back: no guard)
             # It appeared as this line was typed: the line was meant for something else, so it answers nothing.
-            if text and not self._answer_word(text):
+            again = "" if question.get("kind") == "question" else "\n" + choices(str(question.get("kind", "")))
+            if text.lower() in ("y", "yes", "n", "no", "a", "s"):
+                self.show(f"   A new question just appeared, so your line '{text}' was not used. Read the question, then answer.{again}")
+            elif text:
                 self.post({"type": "message", "text": text})
-            self.show("   A new question just appeared. Read it, then answer." + ("" if question.get("kind") == "question" else "\n" + choices(str(question.get("kind", "")))))
+                self.show(f"   A new question just appeared; your line was sent as a message. Read the question, then answer.{again}")
             return
         if question and question.get("kind") == "question":
             if text:
@@ -111,9 +116,7 @@ class TerminalInput:
                     self.post({"type": "message", "text": text})
                 self.show("   That was sent as a message. The question is still open:\n" + choices(kind))
             return
-        if not self.paused():
-            self._resumed = False
-        else:
+        if self.paused():
             if text == "/stop":
                 self.post({"type": "stop"})
             elif text:

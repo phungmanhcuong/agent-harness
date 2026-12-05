@@ -17,7 +17,7 @@ import hmac
 import io
 import json
 import secrets
-import select
+import selectors
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -207,10 +207,11 @@ class _Handler(BaseHTTPRequestHandler):
                     return False
                 checked[0] = now
                 try:
-                    poller = select.poll()   # poll, not select: select fails once the program has 1024 files open
-                    poller.register(sock, select.POLLIN | select.POLLHUP | select.POLLERR)
-                    if not poller.poll(0):
-                        return False
+                    # selectors uses kqueue or epoll where there is one (no limit of 1024 open files), and select elsewhere.
+                    with selectors.DefaultSelector() as watch:
+                        watch.register(sock, selectors.EVENT_READ)
+                        if not watch.select(0):
+                            return False
                     # The page sends nothing after its request on this stream: any data, or the end, means it is gone.
                     sock.recv(4096)
                     return True

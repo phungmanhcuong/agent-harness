@@ -355,3 +355,90 @@ def test_the_newline_note_cannot_be_confused_with_text(ws: Path) -> None:
     (ws / "a.txt").write_text("a  [no newline at end of file]\n")
     shown = preview(Agent(FakeModel([]), ws, Config(mode="code")).ctx, "write", {"path": "a.txt", "content": "a"})
     assert "(no change)" not in shown
+
+
+# -- review round 7 -------------------------------------------------------------------------------------
+
+
+def test_undo_refuses_when_the_snapshot_store_is_inside_the_project(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = run_code(ws, STEPS)
+    monkeypatch.setenv("HARNESS_HOME", str(ws / ".h"))               # now the store would be inside the project
+    with pytest.raises(ValueError, match="inside the project"):
+        undo(a.run_dir)
+
+
+def test_undo_leaves_alone_a_folder_the_run_made_into_its_own_repository(ws: Path) -> None:
+    (ws / "sub").mkdir()
+    (ws / "sub" / "app.py").write_text("v1\n")
+    env = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1"
+    a = run_code(ws, [calls(call("shell", command=f"cd sub && {env} git init -q && {env} git add . && "
+                                                   f"{env} git -c user.email=t@t -c user.name=t commit -qm x")), "Made a repository"])
+    (ws / "sub" / "app.py").write_text("the person's later work\n")
+    undo(a.run_dir, force=True)
+    assert (ws / "sub" / "app.py").read_text() == "the person's later work\n"
+
+
+def test_index_copies_keep_their_time(tmp_path: Path) -> None:
+    import os
+
+    from agent_harness.checkpoints import copy_index
+    src = tmp_path / "a.index"
+    src.write_bytes(b"x")
+    os.utime(src, (1_000_000, 1_000_000))
+    copy_index(src, tmp_path / "b.index")
+    assert int((tmp_path / "b.index").stat().st_mtime) == 1_000_000
+
+
+def test_the_preview_of_a_huge_replace_all_does_not_build_it(ws: Path) -> None:
+    import time as clock
+
+    from agent_harness.ui.preview import preview
+    (ws / "a.py").write_text("x\n" * 5000)
+    ctx = Agent(FakeModel([]), ws, Config(mode="code")).ctx
+    started = clock.time()
+    shown = preview(ctx, "edit", {"path": "a.py", "old": "x", "new": "y" * 5000, "replace_all": True})
+    assert "too large" in shown and clock.time() - started < 2
+
+
+def test_the_preview_does_not_read_a_named_pipe_and_explains_an_empty_old(ws: Path) -> None:
+    import os
+    import threading as th
+
+    from agent_harness.ui.preview import preview
+    os.mkfifo(ws / "pipe")
+    ctx = Agent(FakeModel([]), ws, Config(mode="code")).ctx
+    out: list[str] = []
+    t = th.Thread(target=lambda: out.append(preview(ctx, "write", {"path": "pipe", "content": "x"})), daemon=True)
+    t.start()
+    t.join(2)
+    assert out and "not a regular file" in out[0]
+    (ws / "a.py").write_text("x\n")
+    assert "empty" in preview(ctx, "edit", {"path": "a.py", "old": "", "new": "y"})
+
+
+def test_git_runs_in_english_and_keeps_the_left_out_list(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    seen: list[dict[str, str]] = []
+    real = subprocess.run
+
+    def spy(*a: object, **k: object) -> object:
+        seen.append(dict(k.get("env") or {}))  # type: ignore[call-overload]
+        return real(*a, **k)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    run_dir = ws / ".harness" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "shadow.index.exclude").write_text("/scratch/\n")
+    cp = Checkpoints(ws, run_dir)
+    assert cp.left_out == ["scratch"]
+    cp.snapshot("start")
+    assert seen and all(e.get("LC_ALL") == "C" for e in seen)
+
+
+def test_a_file_ignored_since_the_last_run_leaves_the_snapshots(ws: Path) -> None:
+    (ws / "big.bin").write_text("data\n")
+    run_code(ws, [calls(call("list")), "Looked"])
+    (ws / ".gitignore").write_text("big.bin\n")
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r9")
+    commit = cp.snapshot("start")
+    assert cp.seeded and commit and "big.bin" not in cp._git("ls-tree", "-r", "--name-only", commit)

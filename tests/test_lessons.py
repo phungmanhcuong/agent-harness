@@ -735,3 +735,83 @@ def test_resuming_with_lessons_off_still_counts_the_result(ws: Path) -> None:
     Agent.resume(Model(["It is at src/app.py:4."]), a.run_dir, lessons="off").resume_run()
     x = store.get(lid)
     assert x is not None and (x["done"], x["failed"]) == (1, 0)
+
+
+# -- review round 7 (lessons) -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw, secret", [
+    ('os.environ["DB_PASSWORD"] = "hunter2"', "hunter2"),
+    ("assert cfg['api_key'] == 'live-key-99'", "live-key-99"),
+])
+def test_secrets_set_through_brackets_are_removed(raw: str, secret: str) -> None:
+    assert secret not in redact(raw)
+
+
+def test_a_correction_that_says_not_is_not_taken_for_the_old_lesson(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "code", "text": "Use --fast flag when building docs", "kind": "person", "trust": "person",
+               "evidence": {}, "status": "approved"})
+    assert store.similar("Do not use --fast flag when building docs", "code", "person") is None
+
+
+def test_runs_with_a_deleted_bad_lesson_do_not_count_as_normal_runs(ws: Path) -> None:
+    store = store_for(ws)
+    bad = store.add({"mode": "code", "text": "B", "kind": "person", "trust": "person", "evidence": {}})
+    other = store.add({"mode": "code", "text": "O", "kind": "person", "trust": "person", "evidence": {}})
+    for i in range(3):
+        store.record_run(f"ok{i}", "code", [], "done")
+    for i in range(3):
+        store.record_run(f"b{i}", "code", [bad], "failed")
+    store.delete(bad)
+    for i, outcome in enumerate(["failed", "failed", "done", "failed"]):
+        store.record_run(f"o{i}", "code", [other], outcome)
+    assert store.get(other)["status"] == "doubtful"  # type: ignore[index]
+
+
+def test_a_method_call_is_not_a_file_name() -> None:
+    from agent_harness.lessons import paths_in
+    assert paths_in("Call response.json() instead of parsing response.text by hand.") == []
+    assert paths_in("Settings live in config.json.") == ["config.json"]
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_an_edit_that_was_undone_again_is_no_fix(ws: Path) -> None:
+    (ws / "src" / "a.py").write_text("x = 1\n")
+    (ws / "once.txt").write_text("")
+    flaky = "python3 -c \"import os; n = os.path.getsize('once.txt'); open('once.txt', 'a').write('x'); assert n > 0\""
+    steps = [calls(call("check")), calls(call("read", path="src/a.py")), calls(call("edit", path="src/a.py", old="1", new="2")),
+             calls(call("read", path="src/a.py")), calls(call("edit", path="src/a.py", old="2", new="1")), "Done: src/a.py:1"]
+    Agent(Model(steps), ws, Config(mode="code", check=flaky)).run("q")
+    assert store_for(ws).all() == []
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_command_chained_after_the_check_is_not_the_check(ws: Path) -> None:
+    (ws / "src" / "a.py").write_text("x = 1\n")
+    steps = [calls(call("shell", command="python3 -c 1 && false")), calls(call("read", path="src/a.py")),
+             calls(call("edit", path="src/a.py", old="1", new="2")), "Done: src/a.py:1"]
+    events: list[dict[str, Any]] = []
+    Agent(Model(steps), ws, Config(mode="code", check="python3 -c 1"), listeners=[lambda lb, row: events.append(row)]).run("q")
+    assert not any(e.get("name") == "self_check_failed" for e in events)
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_resumed_run_remembers_the_fix_made_before_it_stopped(ws: Path) -> None:
+    (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
+    check = "python3 -c \"import sys; sys.path.insert(0, 'src'); import money; assert money.fee() == 500, money.fee()\""
+    box: list[Agent] = []
+
+    def stop_after_fix(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "tool_end" and row.get("tool") == "edit" and row.get("ok") and "500" in str(box[0].ctx.workspace.root / "src"):
+            pass
+
+    steps = [calls(call("read", path="src/money.py")), calls(call("check")), calls(call("edit", path="src/money.py", old="4.99", new="500"))]
+    a = Agent(Model(steps), ws, Config(mode="code", check=check, max_turns=3), listeners=[stop_after_fix])
+    box.append(a)
+    a.run("Make the fee 5 dollars.")                                   # stops at the turn limit, after the fix
+    m = Model(["Done: src/money.py:2"], lesson="Amounts in money.py are whole cents.")
+    assert Agent.resume(m, a.run_dir).resume_run().status == DONE
+    lessons = store_for(ws).all()
+    assert [x["text"] for x in lessons] == ["Amounts in money.py are whole cents."]
+    assert "+    return 500" in lessons[0]["evidence"]["fix"] and "-    return 4.99" in lessons[0]["evidence"]["fix"]
