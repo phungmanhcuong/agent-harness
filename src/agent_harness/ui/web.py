@@ -46,9 +46,11 @@ def event_for(label: str, row: dict[str, Any], view: TerminalView, lines: list[t
     """What the page gets for one line of the run record: the lines the terminal would show, and a little state."""
     lines.clear()
     view(label, row)
+    # The page has buttons and boxes for these; the terminal's typing hints would only confuse.
+    shown = [(t, s) for t, s in lines if not t.strip().startswith(("y yes", "(Type your answer"))]
     state = {k: row[k] for k in STATE_FIELDS if k in row}
     state["label"] = label
-    return {"lines": [[visible(text), style] for text, style in lines], "row": _clean(state)}
+    return {"lines": [[visible(text), style] for text, style in shown], "row": _clean(state)}
 
 
 class WebPage:
@@ -230,7 +232,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16p
 @media (max-width:800px){main{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
 .card h2{font-size:14px;margin:0 0 8px}
-#steps{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word}
+#steps{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow-y:auto}
+#sent{color:var(--green);font-size:13px;min-height:1.4em;margin-top:6px}
 .green{color:var(--green)}.red{color:var(--red)}.yellow{color:var(--yellow)}.dim{color:var(--dim)}.cyan{color:var(--blue)}.bold{font-weight:600}
 pre{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
 button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer;margin:4px 6px 0 0}
@@ -247,7 +250,8 @@ input,textarea{font:inherit;width:100%;padding:6px 8px;border-radius:6px;border:
 <div class="card"><h2>Steps</h2><div id="steps"></div></div></section>
 <aside><div class="card"><h2>Plan</h2><div id="plan" class="dim">No plan yet.</div></div>
 <div class="card"><h2>Talk to the agent</h2><textarea id="message" rows="3" placeholder="It reads this before its next step"></textarea>
-<button id="send">Send</button><button id="pause">Pause</button><button id="resume" class="hidden">Continue</button><button id="stop" class="no">Stop</button></div></aside></main>
+<button id="send">Send</button><button id="pause">Pause</button><button id="resume" class="hidden">Continue</button><button id="stop" class="no">Stop</button>
+<div id="sent" aria-live="polite"></div></div></aside></main>
 <footer>This page works only on this computer. Closing it does not stop the run.</footer>
 <script nonce="{NONCE}">
 "use strict";
@@ -256,7 +260,13 @@ history.replaceState(null, "", location.pathname);   // the key does not stay in
 const $ = (id) => document.getElementById(id);
 let openApproval = null, openQuestion = null;
 function text(el, value) { el.textContent = value; }
-function line(t, style) { const d = document.createElement("div"); d.textContent = t; if (style) d.className = style; $("steps").appendChild(d); }
+function line(t, style) {
+  const box = $("steps"); const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const d = document.createElement("div"); d.textContent = t; if (style) d.className = style; box.appendChild(d);
+  if (atEnd) box.scrollTop = box.scrollHeight;   // follow new steps, unless the person scrolled up to read
+}
+function sent(t) { text($("sent"), t); setTimeout(() => { if ($("sent").textContent === t) text($("sent"), ""); }, 6000); }
+function busy(ids, on) { for (const id of ids) $(id).disabled = on; }
 async function post(path, body) {
   const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Harness-Key": key}, body: JSON.stringify(body || {})});
   if (!r.ok) line("Could not send (" + r.status + ").", "red");
@@ -271,17 +281,21 @@ function handle(ev) {
     for (const item of row.items) { const d = document.createElement("div"); d.textContent = (marks[item.status] || "○") + " " + item.text; box.appendChild(d); }
   }
   if (row.name === "approval_needed") {
-    openApproval = row; $("approval").classList.remove("hidden"); text($("approval-shown"), row.shown);
+    openApproval = row; busy(["yes", "no", "always"], false); $("approval").classList.remove("hidden"); text($("approval-shown"), row.shown);
     text($("approval-title"), {edit: "The agent wants to make this edit", write: "The agent wants to write this file", command: "The agent wants to run this command"}[row.kind] || "The agent wants to act");
     text($("always"), row.kind === "command" ? "Yes, and don't ask again for this command" : "Yes to all edits in this run");
   }
   if (row.name === "approval" && openApproval && row.id === openApproval.id) { openApproval = null; $("approval").classList.add("hidden"); }
-  if (row.name === "question") { openQuestion = row; $("question").classList.remove("hidden"); text($("question-text"), row.question); }
+  if (row.name === "question") { openQuestion = row; busy(["send-answer"], false); $("question").classList.remove("hidden"); text($("question-text"), row.question); }
   if (row.name === "answered" && openQuestion && row.id === openQuestion.id) { openQuestion = null; $("question").classList.add("hidden"); }
   if (row.name === "paused") { setStatus("paused"); $("pause").classList.add("hidden"); $("resume").classList.remove("hidden"); }
   if (row.name === "resumed_by_person") { setStatus("working"); $("resume").classList.add("hidden"); $("pause").classList.remove("hidden"); }
-  if (row.type === "end" && !row.label) { setStatus(row.status === "done" ? "done" : "not done: " + row.status); }
-  window.scrollTo(0, document.body.scrollHeight);
+  if (row.type === "end" && !row.label) {
+    setStatus(row.status === "done" ? "done" : "not done: " + row.status);
+    busy(["send", "pause", "resume", "stop"], true);      // nothing can reach a run that has ended
+    $("message").disabled = true; $("message").placeholder = "The run has ended; messages can no longer reach it.";
+    $("approval").classList.add("hidden"); $("question").classList.add("hidden");
+  }
 }
 async function listen() {
   if (!key) { text($("task"), "Open the address printed in the terminal: it includes the key."); setStatus("no key"); return; }
@@ -294,11 +308,17 @@ async function listen() {
     while ((i = buf.indexOf("\\n")) >= 0) { const one = buf.slice(0, i); buf = buf.slice(i + 1); if (one) handle(JSON.parse(one)); }
   }
 }
-$("yes").onclick = () => openApproval && post("/answer", {id: openApproval.id, answer: "yes"});
-$("no").onclick = () => openApproval && post("/answer", {id: openApproval.id, answer: "no", reason: $("reason").value});
-$("always").onclick = () => openApproval && post("/answer", {id: openApproval.id, answer: openApproval.kind === "command" ? "same" : "all"});
-$("send-answer").onclick = () => { if (openQuestion && $("answer").value.trim()) { post("/answer", {id: openQuestion.id, answer: $("answer").value}); $("answer").value = ""; } };
-$("send").onclick = () => { const m = $("message").value.trim(); if (m) { post("/message", {text: m}); $("message").value = ""; } };
+function answer(choice) {
+  if (!openApproval) return;
+  // One answer per question (disabled = true: no double sends); the card closes when the agent has the answer.
+  for (const id of ["yes", "no", "always"]) $(id).disabled = true;
+  post("/answer", {id: openApproval.id, answer: choice, reason: choice === "no" ? $("reason").value : ""});
+}
+$("yes").onclick = () => answer("yes");
+$("no").onclick = () => answer("no");
+$("always").onclick = () => answer(openApproval && openApproval.kind === "command" ? "same" : "all");
+$("send-answer").onclick = () => { if (openQuestion && $("answer").value.trim()) { $("send-answer").disabled = true; post("/answer", {id: openQuestion.id, answer: $("answer").value}); $("answer").value = ""; } };
+$("send").onclick = () => { const m = $("message").value.trim(); if (m) { post("/message", {text: m}); $("message").value = ""; sent("Sent. The agent reads it before its next step."); } };
 $("pause").onclick = () => post("/pause"); $("resume").onclick = () => post("/resume"); $("stop").onclick = () => post("/stop");
 listen();
 </script></body></html>

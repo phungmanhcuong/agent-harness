@@ -156,3 +156,34 @@ def test_an_approval_answered_on_the_page_lets_the_run_go_on(ws: Path) -> None:
         assert agent.run("q").status == "done" and "dirname" in (ws / "src" / "app.py").read_text()
     finally:
         web.stop()
+
+
+def test_terminal_only_hints_are_not_sent_to_the_page(ws: Path) -> None:
+    import io
+
+    from agent_harness.ui.terminal import TerminalView
+    from agent_harness.ui.web import event_for
+    lines: list[tuple[str, str]] = []
+    view = TerminalView(io.StringIO(), color=False)
+    view.sink = lambda text, style: lines.append((text, style))
+    ev = event_for("", {"type": "event", "name": "approval_needed", "id": "t1-0", "kind": "edit", "shown": "-a\n+b"}, view, lines)
+    texts = [t for t, _ in ev["lines"]]
+    assert texts and not any("y yes" in t for t in texts)
+    ev = event_for("", {"type": "event", "name": "question", "id": "q1", "question": "Which file?"}, view, lines)
+    assert not any("Type your answer" in t for t, _ in ev["lines"])
+
+
+def test_the_page_keeps_still_and_confirms_what_was_sent(page: tuple[WebPage, Agent]) -> None:
+    web, _ = page
+    body = request(web, "GET", "/")[2].decode()
+    assert "window.scrollTo" not in body                 # the page itself never jumps; only the steps box scrolls
+    assert "#steps{" in body and "overflow-y:auto" in body
+    assert 'id="sent"' in body and "Sent. The agent reads it before its next step." in body
+    assert "disabled = true" in body                     # buttons wait for the answer to be taken, no double sends
+
+
+def test_the_page_closes_the_talk_box_when_the_run_ends(page: tuple[WebPage, Agent]) -> None:
+    web, _ = page
+    body = request(web, "GET", "/")[2].decode()
+    assert "The run has ended; messages can no longer reach it." in body
+    assert 'busy(["send", "pause", "resume", "stop"], true)' in body
