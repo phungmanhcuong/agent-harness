@@ -20,8 +20,15 @@ Watch and guide the agent, undo its changes, and let it learn from evidence.
   50 tasks), and every run's record. What it found is in `docs/learning.md`.
 - **Records:** the run record names the model that answered.
 
-Checked by about 580 tests, review rounds 3 to 5 with Gemini (each with a planted mistake, all caught), every accepted
-finding fixed with a failing test first, and the web page tried in a real browser.
+Checked by about 590 tests on Linux and macOS, review rounds 3 to 5 with Gemini (each review had a planted mistake,
+and all were caught), every accepted finding fixed with a failing test first, the web page tried in a real browser,
+and live checks with the real model in a real terminal: approve, refuse with a reason, send a correction and stop,
+resume.
+
+The learning test (183 live runs in all, 3 runs of the test): lessons were written only where the model really made
+a mistake, and in one of those two projects a lesson turned 0 of 2 test tasks into 2 of 2, with no harm to control
+tasks. By the rule set in advance the verdict is "no clear effect": the test set was too easy for the model to show
+more. Details: `docs/learning.md`.
 
 ## 0.1.2 (2026-12-05)
 
