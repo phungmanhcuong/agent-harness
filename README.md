@@ -6,8 +6,8 @@ done, with a check in code instead of the model's word.
 
 | Mode | You ask | The agent may change | The run is done when |
 |---|---|---|---|
-| `explore` | a question about a code base | nothing | every `path:line` in the answer exists |
-| `research` | a question to answer from sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
+| `explore` | a question about a code base | nothing | the answer has at least one `path:line`, and every one exists |
+| `research` | a question to answer from sources | only its report folder | the report cites at least one source, and every source was fetched in this run and is quoted word for word |
 | `code` | a change to make | only the workspace, in a sandbox | your check command exits with 0 (no `--check`, no check) |
 
 It is about 1,600 statements with no dependency besides the model client. It was built after reading the source
@@ -18,8 +18,8 @@ are in [docs/design.md](docs/design.md).
 
 You need Python 3.10 or newer, [uv](https://docs.astral.sh/uv/), and Claude Code installed and logged in (the
 harness calls Claude through the Claude Agent SDK, which uses that login). `code` mode also needs a sandbox for
-its shell: macOS has one built in (`sandbox-exec`); on Linux install `bwrap` (package `bubblewrap`); on Windows
-there is none, so the shell works only with `--unsafe-shell`.
+its shell: macOS has one built in (`sandbox-exec`); on Linux install `bwrap` (package `bubblewrap`). Windows is
+not supported: there is no sandbox and the shell tool does not run there.
 
 The harness keeps a record of each run in `<dir>/.harness/runs/`, so `--dir` must be writable, also for
 `explore`. Add `.harness/` and `reports/` to your `.gitignore`.
@@ -53,15 +53,22 @@ not exist, no model login, a disk error).
 | Option | Modes | Meaning |
 |---|---|---|
 | `--dir PATH` | all | the workspace; default is the current folder |
-| `--model NAME` | all | `claude` (the Claude Code default), a model id, or `fake:script.json` for an offline run |
+| `--model NAME` | all | `claude` (the Claude Code default), a model id, or `fake:script.json` for an offline run (see below) |
 | `--max-turns N` | all | model calls before the run stops; default 50 |
 | `--max-tokens N` | all | tokens for the whole run, sub-agents included; default 3,000,000 |
-| `--out DIR` | research | the folder that gets `report.md`; default `<dir>/reports/<run>` |
+| `--out DIR` | research | the folder that gets `report.md`; default `<dir>/reports/<run>`. It must be new or empty, and not the workspace: the agent can read and change everything in it |
 | `--read-workspace` | research | let the agent read the files in `--dir`; off by default |
 | `--check CMD` | code | a command that must exit with 0. Optional: without it nothing verifies the run, and the status line says so |
-| `--net` | code | let shell commands use the network |
+| `--net` | code | let shell commands use the network. Without it, on macOS even `127.0.0.1` is closed, so tests that open a local port fail; on Linux commands get a private loopback |
 | `--unsafe-shell` | code | run shell commands without a sandbox |
-| `--allow-api-key` | all | run although `ANTHROPIC_API_KEY` is set (calls are then billed to that key) |
+| `--allow-api-key` | all | run although `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set (calls are then billed to that key, not to the Claude Code login) |
+
+An offline script for `--model fake:script.json` is a JSON list of the model's turns, used in order. A turn is a
+text (a final answer) or an object with tool calls:
+
+```json
+[{"tool_calls": [{"name": "search", "args": {"pattern": "def main"}}]}, "main is defined in src/app.py:10"]
+```
 
 `uv run harness resume RUN_DIR` continues a run that was interrupted or hit a limit. It takes `--model`,
 `--allow-api-key`, `--max-turns` and `--max-tokens`; everything else comes from the run's record.
@@ -76,7 +83,7 @@ not exist, no model login, a disk error).
   operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): it cannot write outside the workspace, has no
   network unless you pass `--net`, and does not get environment variables that look like secrets.
 - In every mode the file tools (`edit`, `write`) never write into `.git/` or `.harness/`, and sub-agents can only
-  read. Shell commands are kept out of both by the sandbox, `.git` folders of sub-projects included, with one
+  read. Shell commands cannot write into either (they can read them), which the sandbox enforces, `.git` folders of sub-projects included, with one
   gap on Linux: a `.git/` folder that does not exist yet can be created. With `--unsafe-shell` there is no sandbox and none of this holds for commands.
 
 Limits you should know: the shell can still *read* most of your home folder (well-known secret locations are

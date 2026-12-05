@@ -14,7 +14,7 @@ three modes, because the three uses need different rules:
 
 | Mode | The task | May change | Done when |
 |---|---|---|---|
-| `explore` | answer a question about a code base | nothing | every `path:line` in the answer exists |
+| `explore` | answer a question about a code base | nothing | the answer has a `path:line`, and every one exists |
 | `research` | answer a question from web sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
 | `code` | change code | only the workspace, inside a sandbox | the check command exits with 0 |
 
@@ -32,8 +32,9 @@ task ──► ask the model ──► tool calls? ──yes──► run them �
 ```
 
 - **Reads and writes per mode, exactly.** `explore`: reads the workspace, writes nothing. `research`: reads and
-  writes its report folder (which `--out` may place outside the workspace), reads the workspace only with
-  `--read-workspace`. `code`: reads and writes the workspace. Every mode can read its own run folder.
+  writes its report folder (which `--out` may place outside the workspace; it must be new or empty and must not
+  be or hold the workspace, because the agent can read and change everything in it), reads the workspace only
+  with `--read-workspace`. `code`: reads and writes the workspace. Every mode can read its own run folder.
 - **A reply without a tool call is the final answer.** 6 of the 10 surveyed coding harnesses end a run this way.
   A separate "finish" tool (cline's option, gemini-cli's sub-agents) adds a call without adding information.
 - **The harness, not the model, decides that the run is done.** This is the main departure from the survey.
@@ -71,7 +72,7 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
 - **Kept apart from the workspace.** The Claude CLI is started in an empty temp folder, with no setting sources
   and only the MCP servers named by the harness (none), so a project's own `.claude` settings, hooks or MCP
   servers are not loaded.
-- **A guard:** if `ANTHROPIC_API_KEY` is set, the Claude CLI bills that key instead of the login, so the model
+- **A guard:** if `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is set, the Claude CLI bills that key instead of the login, so the model
   refuses to start unless `--allow-api-key` is given.
 
 ## Tools
@@ -141,6 +142,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 - There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
 - The macOS profile starts from "allow" and forbids what is listed above. A profile that starts from "deny" and
   allows only what a build needs would be stronger; it is not built.
+- Without `--net`, macOS closes all networking for a command, `127.0.0.1` and local sockets included, so a test
+  suite that opens a local port fails there. On Linux the command has a private loopback and such tests work.
 - With `--net`, a command in `code` mode can send anything it can read anywhere: the workspace, and most of the
   home folder outside the blocked locations.
 
@@ -153,7 +156,7 @@ address it checked. Connecting to the checked address closes DNS rebinding: a na
 address for the check and a local one for the fetch. The TLS certificate is still checked against the host
 name. An IPv6 address that only wraps an IPv4 one (mapped, 6to4, Teredo, NAT64) is judged by the address inside.
 
-Text from outside (a page, search results, the output of the check command) is returned between two marker
+Text from outside (a page with its title, search results, the output of the check command) is returned between two marker
 lines that carry a one-time code, so the text cannot contain a line that looks like its own end. The text of every fetched page is kept in the run folder.
 
 `web_search` reads a public HTML results page (DuckDuckGo's "lite" page), because that needs no key. It is the
@@ -239,6 +242,6 @@ was cut while being written is removed first; any other damaged line is reported
 ## Not built
 
 Approval prompts; streaming; a terminal interface; native tool calling and prompt caching; other model
-providers; MCP; a plan or to-do tool; background commands; images; Windows (no sandbox there, so no shell);
+providers; MCP; a plan or to-do tool; background commands; images; Windows (no sandbox and no shell tool there);
 a search provider with an API (the built-in search reads a public HTML results page and will break when that
 page changes); a symbol index or repository map for `explore` (it has list, search and read only).

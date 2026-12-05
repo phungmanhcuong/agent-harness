@@ -102,6 +102,10 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
             out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
     else:
         for p in sorted(full.iterdir()):
+            try:
+                ctx.workspace.readable(str(p))   # a link that leads out of the readable folders is not shown
+            except Denied:
+                continue
             out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
     if not out:
         return "no entries"
@@ -159,9 +163,11 @@ def _edit(ctx: Context, a: dict[str, Any]) -> str:
     except UnicodeDecodeError as e:
         raise ToolError(f"{shown} is not UTF-8 text; edit would damage it") from e
     _must_be_current(ctx, full, shown)
-    if "\r\n" in text and "\r\n" not in old and old not in text:
-        # The file has Windows line ends, which read shows as plain line breaks. Match and write in the file's own form.
-        old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
+    if "\r\n" in text and "\n" not in text.replace("\r\n", ""):
+        # The file has Windows line ends throughout, which read shows as plain line breaks. Match and write in the file's own form.
+        new = new.replace("\r\n", "\n").replace("\n", "\r\n")
+        if old not in text:
+            old = old.replace("\r\n", "\n").replace("\n", "\r\n")
     count = text.count(old)
     if count == 0:
         raise ToolError(f"old text not found in {shown}; it must match exactly, with its whitespace")

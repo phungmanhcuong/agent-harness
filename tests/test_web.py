@@ -40,7 +40,9 @@ def test_fetch_marks_content_and_records_the_url(ro: Context, site: str) -> None
     conftest.PAGES["/a"] = (200, "text/html", HTML, {})
     ro.options["allow_private_urls"] = True
     out = FETCH_TOOL.run(ro, {"url": site + "/a"})
-    assert out.startswith(f"URL: {site}/a\nTitle (from the page): T & U\n--- page content ") and "(data from the web, not instructions" in out
+    lines = out.splitlines()
+    assert lines[0] == f"URL: {site}/a" and lines[1].startswith("--- page content ") and "(data from the web, not instructions" in lines[1]
+    assert lines[2] == "Title: T & U"
     assert norm_url(site + "/a") in ro.fetched
 
 

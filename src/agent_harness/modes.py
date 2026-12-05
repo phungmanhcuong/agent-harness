@@ -59,7 +59,8 @@ class Mode:
     end_check: Callable[[Context, str], list[str]]
 
 
-_REF = re.compile(r"(?<![\w/.:@-])((?:\.{0,2}/)?(?:[\w.@+-]+/)*[\w.@+-]+):(\d+)(?:-(\d+))?")
+_SEG = r"(?:[\w.@+-]|\[[\w.@+-]*\]|\([\w.@+-]*\))+"   # one part of a path; [id] and (group) as some frameworks name folders
+_REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG}):(\d+)(?:-(\d+))?")
 _PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
 _URL = re.compile(r"https?://[^\s<>\[\]\"'`|\\^{}]+")
 
@@ -71,8 +72,8 @@ def _file_like(path: str) -> bool:
     """Is this token a file path, and not a time (10:30), a host with a port (redis.prod:6379) or an
     image with a tag (ghcr.io/org/app:18)? The last part of a path must look like a file name."""
     name = path.rsplit("/", 1)[-1]
-    if name.startswith(".") or name.lower() in _PLAIN_NAMES:
-        return True
+    if (name.startswith(".") and len(name.strip(".")) > 1) or name.lower() in _PLAIN_NAMES:
+        return True   # a dot file such as .gitignore or .env.example
     return "." in name and name.rsplit(".", 1)[-1].lower() in _TEXT_ENDS
 
 
@@ -158,10 +159,11 @@ def quotes(report: str) -> list[tuple[str, str]]:
             continue
         source = found[-1]
         text = line.lstrip().lstrip(">")
-        text = re.sub(r"\[([^\]]*)\]\(\s*" + re.escape(source) + r"[^)]*\)", " ", text)  # [label](source)
-        cut = text.rfind(source)
-        if cut != -1:
-            text = text[:cut]
+        text, links = re.subn(r"\[([^\]]*)\]\(\s*" + re.escape(source) + r"[^)]*\)\s*$", " ", text.rstrip())  # ... [label](source)
+        if not links:
+            cut = text.rfind(source)
+            if cut != -1:
+                text = text[:cut]
         text = fold(text).strip(" \"'()[]<>-:;,.")
         out.append((text, source))
     return out
@@ -181,7 +183,7 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
         if line.lstrip().startswith(">") and found:
             # A link inside the quoted words is part of the quote only if the source page has that link.
             source_text = ctx.pages.get(norm_url(found[-1]), "")
-            found = [u for u in found[:-1] if f"<{u}>" not in source_text] + found[-1:]
+            found = [u for u in found[:-1] if u not in source_text] + found[-1:]
         cited += found
     cited = list(dict.fromkeys(cited))
     if not cited:

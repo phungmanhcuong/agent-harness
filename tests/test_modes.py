@@ -146,6 +146,6 @@ def test_research_does_not_read_the_workspace_unless_asked(ws: Path) -> None:
     assert "cannot read the other files" in model.calls[0][0]
 
     model = FakeModel([calls(call("read", path=".env")), *["Done."] * 4])
-    b = Agent(model, ws, Config(mode="research", report_dir=str(ws / "out"), read_workspace=True))
+    b = Agent(model, ws, Config(mode="research", report_dir=str(ws / "out2"), read_workspace=True))
     b.run("q")
     assert "API_SECRET" in model.calls[1][1][-1].text and "can be read" in model.calls[0][0]

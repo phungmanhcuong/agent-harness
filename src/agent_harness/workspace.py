@@ -26,13 +26,13 @@ def _inside(path: Path, root: Path) -> bool:
 def _protected(full: Path, root: Path) -> str:
     """The protected folder `full` is in, or "". Letter case is ignored: on a disk that ignores
     case (the macOS default) .GIT and .git are the same folder."""
-    if not _inside(full, root):
-        return ""
-    parts = [x.casefold() for x in full.relative_to(root).parts]
-    if parts and parts[0] == ".harness":
-        return ".harness"
-    # .git at any depth: a vendored repository or a submodule has hooks and a config too.
-    return ".git" if ".git" in parts else ""
+    if _inside(full, root):
+        first = full.relative_to(root).parts[:1]
+        if first and first[0].casefold() == ".harness":
+            return ".harness"
+    # .git anywhere in the path, also in a write folder outside the workspace: a vendored repository
+    # or a submodule has hooks and a config too.
+    return ".git" if ".git" in (x.casefold() for x in full.parts) else ""
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,7 @@ class Workspace:
                 raise Denied(f"not readable in this mode: {path} (readable: {where})")
         elif not _inside(full, self.root):
             raise Denied(f"outside the workspace: {path}")
-        if _protected(full, self.root) == ".harness" and full != self.root / ".harness":
+        if _inside(full, self.root / ".harness") and full != self.root / ".harness":
             raise Denied(f"the records of other runs are not readable: {path}")
         return full
 
@@ -83,6 +83,8 @@ class Workspace:
             where = ", ".join(self.show(w) for w in self.write_roots) or "nowhere (read-only mode)"
             raise Denied(f"not writable in this mode: {path} (writes are allowed in: {where})")
         name = _protected(full, self.root)
+        if name == ".git" and not any(".git" in (x.casefold() for x in full.relative_to(w).parts) for w in self.write_roots if _inside(full, w)):
+            name = ""   # the .git is above the write folder (the workspace itself lies inside a repository's .git: unusual, but not ours to judge)
         if name:
             raise Denied(f"{name}/ is protected and is never written by a tool: {path}")
         return full

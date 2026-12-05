@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from collections import deque
@@ -75,7 +76,7 @@ class Agent:
     def __init__(
         self, model: Model, root: Path | str, config: Config | None = None, *,
         run_dir: Path | None = None, _parent: Agent | None = None, _tools: tuple[Tool, ...] | None = None,
-        _name: str = "transcript",
+        _name: str = "transcript", _resumed: bool = False,
     ) -> None:
         self.model = model
         self.config = config or Config()
@@ -90,6 +91,13 @@ class Agent:
         c = self.config
         if self.mode.name == "research" and not c.report_dir:
             c.report_dir = str(Path(root).resolve() / "reports" / self.run_dir.name)
+        if self.mode.name == "research" and _parent is None:
+            # The agent can read and write everything in its report folder, so that folder must be its own.
+            report, here = Path(os.path.realpath(c.report_dir)), Path(os.path.realpath(root))
+            if report == here or report in here.parents:
+                raise ValueError(f"the report folder must not be the workspace or a folder that holds it: {report}")
+            if not _resumed and report.is_dir() and any(report.iterdir()):
+                raise ValueError(f"the report folder must be empty or new, because the agent can read and change everything in it: {report}")
         write_roots: tuple[Path | str, ...] = ()
         if _parent is None:
             if self.mode.name == "code":
@@ -155,7 +163,7 @@ class Agent:
         if run_dir.parent.name != "runs" or run_dir.parent.parent.name != ".harness":
             raise ValueError(f"not a run folder (expected <workspace>/.harness/runs/<run>): {run_dir}")
         root = run_dir.parents[2]
-        agent = cls(model, root, config, run_dir=run_dir)
+        agent = cls(model, root, config, run_dir=run_dir, _resumed=True)
         agent.messages = list(loaded.messages)
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched

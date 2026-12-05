@@ -47,15 +47,22 @@ def clean_env(env: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def sandbox_trial(platform: str) -> tuple[str, list[str]]:
+    """(name, a harmless command) that shows whether the sandbox works here. It uses the same options
+    as a real command, so "works" in the trial means "works" later."""
+    if platform == "darwin":
+        return "sandbox-exec", ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]
+    if platform.startswith("linux"):
+        return "bwrap", ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--unshare-ipc",
+                         "--new-session", "--die-with-parent", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run", "--unshare-net", "true"]
+    return "", []
+
+
 @functools.lru_cache(maxsize=1)
 def sandbox_kind() -> str:
     """Which sandbox works here: "sandbox-exec", "bwrap" or "" (none). Found once by a trial run,
     because an installed bwrap can still be blocked by the system's own rules."""
-    trials = {
-        "darwin": ("sandbox-exec", ["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]),
-        "linux": ("bwrap", ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "true"]),
-    }
-    name, argv = trials.get(sys.platform, ("", []))
+    name, argv = sandbox_trial(sys.platform)
     if not name or not shutil.which(name):
         return ""
     try:
@@ -72,7 +79,7 @@ def _git_dirs(root: Path, limit: int = 200) -> list[Path]:
         for name in [*dirs, *files]:
             if name.casefold() == ".git":
                 found.append(Path(folder) / name)
-        dirs[:] = [d for d in dirs if d.casefold() != ".git" and d not in ("node_modules", ".venv", "venv", "__pycache__", ".harness")]
+        dirs[:] = [d for d in dirs if d.casefold() != ".git" and d not in ("__pycache__", ".harness")]
         if len(found) >= limit:
             break
     return found[:limit]
