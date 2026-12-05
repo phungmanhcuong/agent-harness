@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -85,6 +86,12 @@ def new_run_dir(root: Path, mode: str) -> Path:
         except FileExistsError:
             continue
     raise RuntimeError("cannot create a run folder")
+
+
+def _at(entry: dict[str, Any]) -> float:
+    """An inbox entry's time, or 0 when it has none that makes sense (a hand-written line can hold anything)."""
+    v = entry.get("at")
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else 0.0
 
 
 class Agent:
@@ -208,14 +215,14 @@ class Agent:
             texts = []
             for e in entries:
                 kind = e.get("type")
-                fresh = float(e.get("at", 0) or 0) >= self._resumed_at   # stops and pauses from before a resume do not count
+                fresh = _at(e) >= self._resumed_at   # stops, pauses and continues from before a resume do not count
                 if kind == "message" and isinstance(e.get("text"), str) and e["text"].strip():
                     texts.append(e["text"].strip())
                     with self._lock:
                         self._steer.append(PERSON + e["text"].strip())
                 elif kind == "stop" and fresh:
                     self._stop_requested.set()
-                elif kind == "resume":
+                elif kind == "resume" and fresh:
                     if self.paused:
                         self._resume_requested.set()
                     else:   # a pause not taken yet is called off: the later wish wins
@@ -362,8 +369,8 @@ class Agent:
         with self._lock:
             self._questions += 1
             qid = f"q{self._questions}"
-        since = time.time()
         self.transcript.event("question", id=qid, question=question)   # shown first ...
+        since = time.time()                                             # ... answers count from here on ...
         self.pending = {"id": qid, "kind": "question", "shown_at": time.time()}   # ... then open for an answer
         try:
             while True:
@@ -493,6 +500,8 @@ class Agent:
                 break
             self._read_inbox()
             self._wait_while_paused()
+            if self.ctx.cancel.is_set() and not self._pause_requested.is_set():
+                self.ctx.cancel.clear()   # it was for the command that ran in the last step; that one is over
             self._drain_steering()
             if self._stop_requested.is_set():
                 status = STOPPED
@@ -745,8 +754,9 @@ class Agent:
     def _take_answer(self, qid: str, since: float) -> dict[str, Any] | None:
         """The first answer to this question that was posted after it was asked (inbox times are rounded to the
         millisecond, hence the small margin). An older answer with the same id is left alone."""
+        now = time.time()
         for e in self._answers.get(qid, []):
-            if float(e.get("at", 0) or 0) >= since - 0.002:
+            if since - 0.002 <= _at(e) <= now + 5:   # never a time in the future (5 s for clocks that differ a little)
                 self._answers.pop(qid, None)
                 return e
         return None
@@ -758,20 +768,20 @@ class Agent:
         root._read_inbox()
         if root._pause_requested.is_set() and not root._stop_requested.is_set():
             with root._inbox_lock:
-                if not root.paused:
-                    root.paused = True
-                    root.transcript.event("paused")
-            while root._pause_requested.is_set() and not (root._resume_requested.is_set() or root._stop_requested.is_set()):
-                time.sleep(0.1)
-                root._read_inbox()
-            with root._inbox_lock:
-                if root.paused:
-                    root.paused = False
-                    root._resume_requested.clear()
-                    root._pause_requested.clear()
-                    root.ctx.cancel.clear()
+                first = not root.paused
+                root.paused = True
+            if first:
+                root.transcript.event("paused")
+            while True:
+                while root._pause_requested.is_set() and not (root._resume_requested.is_set() or root._stop_requested.is_set()):
+                    time.sleep(0.1)
+                    root._read_inbox()
+                if not root._pause_requested.is_set() and not root.paused:
+                    break   # another sub-agent has already left the pause
+                if root._leave_pause():
                     if not root._stop_requested.is_set():
                         root.transcript.event("resumed_by_person")
+                    break
         return root._stop_requested.is_set()
 
     def _note_self_checks(self, calls: tuple[ToolCall, ...], results: list[Message]) -> None:
@@ -792,7 +802,7 @@ class Agent:
         while a is not None:
             if a._stop_requested.is_set():
                 return "stopped"
-            if a._pause_requested.is_set() or a.ctx.cancel.is_set():
+            if a._pause_requested.is_set():   # the cancel flag alone only stops the command that is running
                 return "paused"
             a = a.parent
         return None
@@ -800,17 +810,29 @@ class Agent:
     def _wait_while_paused(self) -> None:
         if not self._pause_requested.is_set() or self._stop_requested.is_set():
             return
-        self.paused = True
+        with self._inbox_lock:
+            self.paused = True
         self.transcript.event("paused")
-        while not (self._resume_requested.is_set() or self._stop_requested.is_set()):
-            time.sleep(0.1)
-            self._read_inbox()
-        self.paused = False
-        self._resume_requested.clear()
-        self._pause_requested.clear()
-        self.ctx.cancel.clear()
+        while True:
+            while not (self._resume_requested.is_set() or self._stop_requested.is_set()):
+                time.sleep(0.1)
+                self._read_inbox()
+            if self._leave_pause():
+                break
         if not self._stop_requested.is_set():
             self.transcript.event("resumed_by_person")
+
+    def _leave_pause(self) -> bool:
+        """Leave the pause, but only for a continue or a stop. A pause that came meanwhile (it clears the continue)
+        keeps the run paused. Under the inbox lock, so nothing can come in between the check and the change."""
+        with self._inbox_lock:
+            if not (self._resume_requested.is_set() or self._stop_requested.is_set()):
+                return False
+            self.paused = False
+            self._resume_requested.clear()
+            self._pause_requested.clear()
+            self.ctx.cancel.clear()
+            return True
 
     def _approval(self, tool: Tool, tc: ToolCall) -> str | None:
         """None if the call may run; otherwise why not. Asks a person when the run has someone to ask."""
@@ -828,9 +850,9 @@ class Agent:
             return None
         digest = hashlib.sha256(json.dumps([tc.name, tc.args], sort_keys=True, default=str).encode()).hexdigest()[:16]
         answer: dict[str, Any] | None
-        since = time.time()
         shown = preview(self.ctx, kind, tc.args)
         self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=shown, digest=digest)   # shown first ...
+        since = time.time()                                                                                       # ... answers count from here on ...
         self.pending = {"id": tc.id, "kind": kind, "shown_at": time.time()}   # ... then open for an answer
         try:
             while True:
@@ -884,6 +906,7 @@ class Agent:
         else:
             try:
                 check_args(tool, tc.args)
+                self._root()._read_inbox()   # a stop sent while the model was thinking counts before its first call
                 held = self._held()
                 if held:
                     raise ToolError(f"not run: the person {held} the run before this call started."

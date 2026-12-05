@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -74,8 +75,9 @@ def test_after_a_pause_the_rest_of_the_step_waits(ws: Path) -> None:
         if row.get("name") == "paused":
             post(box[0], {"type": "resume"})
 
+    # parallel=1: reads in one step otherwise start together, and the second can start before the pause lands
     a = Agent(FakeModel([calls(call("read", path="src/app.py"), call("read", path="README.md")), "It is at src/app.py:4."]),
-              ws, Config(), listeners=[pause_during_read])
+              ws, Config(parallel=1), listeners=[pause_during_read])
     box.append(a)
     assert a.run("Where is parse_config?").status == DONE
     second = [m for m in a.messages if m.role == "tool"][1]
@@ -329,3 +331,81 @@ def test_watch_follows_a_run_that_was_resumed(tmp_path: Path) -> None:
     threading.Thread(target=append_later, daemon=True).start()
     follow(run, lambda label, row: seen.append(str(row.get("status") or row.get("name") or row.get("type"))), poll=0.1, timeout=5)
     assert seen[-3:] == ["resumed", "paused", "done"]
+
+
+# -- review round 5, part 1 (the loop) ------------------------------------------------------------------
+
+
+def test_a_stop_sent_while_the_model_thinks_stops_its_first_call(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def thinking(_: object) -> Reply:
+        post(box[0], {"type": "stop"})               # pressed while the model was answering
+        return calls(call("read", path="src/app.py"))
+
+    a = Agent(FakeModel([thinking, "x"]), ws, Config())
+    box.append(a)
+    assert a.run("q").status == STOPPED
+    first = next(m for m in a.messages if m.role == "tool")
+    assert first.is_error and "not run" in first.text
+
+
+def test_an_answer_with_a_time_in_the_future_does_not_count(ws: Path) -> None:
+    import threading as th
+    import time as clock
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "question":
+            def later() -> None:
+                clock.sleep(0.1)
+                post(box[0], {"type": "answer", "id": row["id"], "answer": "the real one"})
+            th.Thread(target=later).start()
+
+    a = Agent(FakeModel([calls(call("ask", question="Which?")), "It is at src/app.py:4."]), ws, Config(interactive=True), listeners=[listen])
+    box.append(a)
+    with (a.run_dir / "inbox.jsonl").open("a") as f:   # stamped an hour ahead, written before the question
+        f.write(json.dumps({"type": "answer", "id": "q1", "answer": "planted", "at": clock.time() + 3600}) + "\n")
+    a.run("q")
+    text = next(m for m in a.messages if m.role == "tool").text
+    assert "the real one" in text and "planted" not in text
+
+
+def test_leaving_a_pause_keeps_a_pause_that_came_meanwhile(ws: Path) -> None:
+    a = Agent(FakeModel(["x"]), ws, Config())
+    a.paused = True
+    a._pause_requested.set()                          # a new pause came: it cleared the resume
+    assert a._leave_pause() is False and a.paused and a._pause_requested.is_set()
+    a._resume_requested.set()
+    assert a._leave_pause() is True and not a.paused and not a._pause_requested.is_set()
+
+
+def test_an_old_continue_from_before_a_resume_does_not_cancel_a_new_pause(ws: Path) -> None:
+    a = Agent(FakeModel([calls(call("list"))]), ws, Config(max_turns=1))
+    a.run("q")
+    post(a, {"type": "resume"})                       # written before the resume below
+    b = Agent.resume(FakeModel(["x"]), a.run_dir)
+    b.pause()
+    b._read_inbox()
+    assert b._pause_requested.is_set()
+
+
+def test_the_cancel_flag_alone_does_not_block_later_tools(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "tool_end" and row.get("id") == "t1-0":
+            box[0].ctx.cancel.set()                   # a caller cancels the command, without pausing
+
+    a = Agent(FakeModel([calls(call("list")), calls(call("read", path="src/app.py")), "It is at src/app.py:4."]), ws, Config(), listeners=[listen])
+    box.append(a)
+    assert a.run("Where is parse_config?").status == DONE
+    assert not [m for m in a.messages if m.role == "tool"][1].is_error
+
+
+def test_an_inbox_line_with_an_odd_time_does_not_crash_the_run(ws: Path) -> None:
+    a = Agent(FakeModel([calls(call("list")), "It is at src/app.py:4."]), ws, Config())
+    with (a.run_dir / "inbox.jsonl").open("a") as f:
+        f.write(json.dumps({"type": "message", "text": "hi", "at": "2026-12-05T12:00:00Z"}) + "\n")
+        f.write(json.dumps({"type": "stop", "at": [1]}) + "\n")
+    assert a.run("q").status in (DONE, STOPPED)
