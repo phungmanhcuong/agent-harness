@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -75,6 +76,8 @@ class Context:
     pages: dict[str, str] = field(default_factory=dict)
     # files written by edit or write, as shown to the model.
     changed: set[str] = field(default_factory=set)
+    # set by a person (Ctrl-C): a running command stops at once
+    cancel: threading.Event = field(default_factory=threading.Event)
     options: dict[str, Any] = field(default_factory=dict)
 
 

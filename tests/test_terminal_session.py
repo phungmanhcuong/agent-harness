@@ -1,0 +1,124 @@
+"""The real command in a pseudo-terminal, used the way a person would: answering, typing, pausing."""
+
+from __future__ import annotations
+
+import json
+import os
+import pty
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+
+
+class Session:
+    def __init__(self, args: list[str], cwd: Path) -> None:
+        self.master, slave = pty.openpty()
+        env = {**os.environ, "NO_COLOR": "1", "PYTHONUNBUFFERED": "1"}
+        self.proc = subprocess.Popen([sys.executable, "-m", "agent_harness.cli", *args], stdin=slave, stdout=slave,
+                                     stderr=slave, cwd=cwd, env=env, close_fds=True)
+        os.close(slave)
+        self.out = ""
+
+    def read_until(self, text: str, timeout: float = 15) -> str:
+        end = time.monotonic() + timeout
+        while text not in self.out:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise AssertionError(f"did not see {text!r} in:\n{self.out}")
+            ready, _, _ = select.select([self.master], [], [], min(left, 0.2))
+            if ready:
+                try:
+                    chunk = os.read(self.master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                self.out += chunk.decode("utf-8", errors="replace")
+        return self.out
+
+    def type(self, text: str) -> None:
+        os.write(self.master, text.encode())
+
+    def finish(self, timeout: float = 15) -> int:
+        try:
+            self.read_until("[done]", timeout)
+        except AssertionError:
+            pass
+        code = self.proc.wait(timeout)
+        os.close(self.master)
+        return code
+
+
+def project(tmp_path: Path, steps: list) -> tuple[Path, Path]:
+    ws = tmp_path / "shop"
+    shutil.copytree(ROOT / "examples" / "quickstart", ws, ignore=shutil.ignore_patterns(".harness"))
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps(steps))
+    return ws, script
+
+
+EDIT = {"tool_calls": [{"name": "edit", "args": {"path": "shop/cart.py", "old": "amount - discount_percent", "new": "amount * (1 - discount_percent / 100)"}}]}
+READ = {"tool_calls": [{"name": "read", "args": {"path": "shop/cart.py"}}]}
+
+
+def test_answering_an_approval_question(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [READ, EDIT, "Fixed shop/cart.py:7"])
+    s = Session(["code", "fix the discount", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("y yes")
+    assert "⏸  The agent wants to make this edit:" in s.out and "+    return round(amount * (1 - discount_percent / 100), 2)" in s.out
+    s.type("y\n")
+    assert s.finish() == 0 and "→ yes" in s.out
+    assert "amount * (1 - discount_percent / 100)" in (ws / "shop" / "cart.py").read_text()
+
+
+def test_saying_no_with_a_reason(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [READ, EDIT, "I left shop/cart.py:7 as it was."])
+    s = Session(["code", "fix the discount", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("y yes")
+    s.type("n not like this\n")
+    s.finish()
+    assert "→ no: not like this" in s.out and "amount - discount_percent" in (ws / "shop" / "cart.py").read_text()
+
+
+def test_a_message_typed_while_the_agent_works_reaches_it(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [{"wait": 1.5, **READ}, "The discount is at shop/cart.py:7"])
+    s = Session(["explore", "where is the discount?", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("Type a message")
+    s.type("also say which test fails\n")
+    assert s.finish() == 0
+    record = next((ws / ".harness" / "runs").glob("*/transcript.jsonl")).read_text()
+    assert "Message from the person: also say which test fails" in record
+    assert "💬 Message from the person: also say which test fails" in s.out
+
+
+def test_ctrl_c_pauses_and_enter_continues(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [{"wait": 1.5, **READ}, "The discount is at shop/cart.py:7"])
+    s = Session(["explore", "where is the discount?", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("Type a message")
+    s.proc.send_signal(signal.SIGINT)
+    s.read_until("Pausing after this step")
+    s.read_until("⏸  Paused.")
+    s.type("\n")
+    s.read_until("▶ Continuing.")
+    assert s.finish() == 0
+
+
+def test_ctrl_c_twice_stops_and_the_run_can_be_resumed(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [{"wait": 1.5, **READ}, "The discount is at shop/cart.py:7"])
+    s = Session(["explore", "where is the discount?", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("Type a message")
+    s.proc.send_signal(signal.SIGINT)
+    s.read_until("Pausing after this step")
+    s.proc.send_signal(signal.SIGINT)
+    s.read_until("Stopped by the person")
+    assert s.finish() == 1
+    assert "[stopped]" in s.out

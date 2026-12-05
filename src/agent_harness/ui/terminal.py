@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from ..context import CHECK_PREFIX
+from .input import choices
 
 LEVELS = ("quiet", "normal", "verbose")
 _COLORS = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", "cyan": "36"}
@@ -61,10 +62,16 @@ class TerminalView:
         self.out = out
         self.level = level
         self.show_end = show_end   # off when the caller prints its own summary at the end
+        self.hint = ""             # shown once, under the task line (how to talk to the agent)
         if color is None:
             isatty = getattr(out, "isatty", None)
             color = bool(isatty and isatty()) and not os.environ.get("NO_COLOR")
         self.color = color
+
+    def note(self, text: str) -> None:
+        """A line from the harness itself, not from the run record (hints, the pause message)."""
+        if self.level != "quiet":
+            self._say("", text, "dim")
 
     def _paint(self, text: str, style: str) -> str:
         return f"\x1b[{_COLORS[style]}m{text}\x1b[0m" if self.color else text
@@ -85,6 +92,9 @@ class TerminalView:
                 self._say(label, f"↳ sub-agent starts: {short(row.get('task', ''), 100)}", "dim")
             else:
                 self._say("", f"🧭 Task: {short(row.get('task', ''), 200)}  ({row.get('mode', '?')} mode)", "bold")
+                if self.hint:
+                    self._say("", self.hint, "dim")
+                    self.hint = ""
         elif kind == "message":
             self._message(label, row.get("message", {}))
         elif kind == "event":
@@ -134,6 +144,23 @@ class TerminalView:
             self._say(label, f"⚠  The model did not answer (try {row.get('attempt', '?')}): {short(str(row.get('error', '')), 160)}", "yellow")
         elif name == "resumed":
             pass   # the message that follows says it
+        elif name == "approval_needed":
+            kind = row.get("kind")
+            head = {"edit": "⏸  The agent wants to make this edit:", "write": "⏸  The agent wants to write this file:",
+                    "command": "⏸  The agent wants to run this command:"}.get(str(kind), "⏸  The agent wants to act:")
+            self._say(label, head, "yellow")
+            for line in str(row.get("shown", "")).splitlines():
+                style = "green" if line.startswith("+") and not line.startswith("+++") else "red" if line.startswith("-") and not line.startswith("---") else ""
+                self._say(label, "    " + line, style)
+            self._say(label, choices(str(kind)), "yellow")
+        elif name == "approval":
+            answer, reason = row.get("answer"), row.get("reason") or ""
+            said = {"yes": "yes", "all": "yes, and to all edits in this run", "same": "yes, and to this same command from now on"}
+            self._say(label, f"   → {said[answer]}" if answer in said else f"   → no{': ' + reason if reason else ''}", "dim")
+        elif name == "paused":
+            self._say(label, "⏸  Paused. Press Enter to continue, type a message and press Enter, or type /stop.", "yellow")
+        elif name == "resumed_by_person":
+            self._say(label, "▶ Continuing.", "dim")
         elif name == "stopped" and not label:
             self._say("", "⏹  Stopped by the person. It can be continued with `harness resume` on this run.", "yellow")
 

@@ -19,9 +19,10 @@ from .inbox import Inbox
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode
-from .tools import PARALLEL_KINDS, SPAWN, Context, Tool, ToolError, brief, check_args, params
+from .tools import PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, params
 from .tools.web import load_page
 from .transcript import Listener, Transcript, load, repair
+from .ui.preview import preview
 from .workspace import Denied, Workspace
 
 SMALL = 1000   # estimated tokens: below this a conversation says nothing about the token factor
@@ -46,6 +47,7 @@ class Config:
     read_workspace: bool = False     # research mode: may the agent read the workspace's files?
     net: bool = False
     unsafe_shell: bool = False
+    ask: bool = False                # code mode: ask a person before each edit, new file and command
     options: dict[str, Any] = field(default_factory=dict)
 
 
@@ -133,6 +135,13 @@ class Agent:
         self.messages: list[Message] = []
         self._steer: deque[str] = deque()
         self._stop_requested = threading.Event()
+        self._pause_requested = threading.Event()
+        self._resume_requested = threading.Event()
+        self.paused = False
+        self.pending: dict[str, Any] | None = None     # the question waiting for a person, if any
+        self._answers: dict[str, dict[str, Any]] = {}
+        self._allow_all_edits = False
+        self._allowed_commands: set[str] = set()
         self._resumed_at = 0.0   # a stop posted before a resume belongs to the earlier part of the run
         # Only the main agent has an inbox: a person talks to the run, not to a sub-agent.
         self.inbox: Inbox | None = Inbox(self.run_dir / "inbox.jsonl") if _parent is None else None
@@ -160,6 +169,10 @@ class Agent:
         """Ask the run to stop after the step in progress. The run ends with the status `stopped`."""
         self._stop_requested.set()
 
+    def pause(self) -> None:
+        """Pause after the step in progress, until a person resumes, sends a message and resumes, or stops."""
+        self._pause_requested.set()
+
     def _read_inbox(self) -> None:
         if self.inbox is None:
             return
@@ -171,6 +184,10 @@ class Agent:
                     self._steer.append(PERSON + e["text"].strip())
             elif kind == "stop" and float(e.get("at", 0) or 0) >= self._resumed_at:
                 self._stop_requested.set()
+            elif kind == "resume":
+                self._resume_requested.set()
+            elif kind == "answer" and isinstance(e.get("id"), str):
+                self._answers.setdefault(e["id"], e)   # the first answer to a question counts
         if entries:   # where reading got to, so a resumed run does not read the same entries again
             self.transcript.event("inbox_read", offset=self.inbox.offset)
 
@@ -267,6 +284,7 @@ class Agent:
         check_rounds = 0
         for _ in range(c.max_turns):
             self._read_inbox()
+            self._wait_while_paused()
             self._drain_steering()
             if self._stop_requested.is_set():
                 status = STOPPED
@@ -317,6 +335,7 @@ class Agent:
             for m in results:
                 self._add(m)
             self._read_inbox()
+            self._wait_while_paused()
             if self._stop_requested.is_set():   # after the step in progress, never in the middle of it
                 self._drain_steering()
                 status = STOPPED
@@ -477,6 +496,63 @@ class Agent:
 
     # -- tools ------------------------------------------------------------------------------
 
+    def _wait_while_paused(self) -> None:
+        if not self._pause_requested.is_set() or self._stop_requested.is_set():
+            return
+        self.paused = True
+        self._resume_requested.clear()
+        self.transcript.event("paused")
+        while not (self._resume_requested.is_set() or self._stop_requested.is_set()):
+            time.sleep(0.1)
+            self._read_inbox()
+        self.paused = False
+        self._pause_requested.clear()
+        self.ctx.cancel.clear()
+        if not self._stop_requested.is_set():
+            self.transcript.event("resumed_by_person")
+
+    def _approval(self, tool: Tool, tc: ToolCall) -> str | None:
+        """None if the call may run; otherwise why not. Asks a person when the run has someone to ask."""
+        if not (self.config.ask and self.parent is None and self.mode.name == "code" and tool.kind in (WRITE, SHELL)):
+            return None
+        kind = "command" if tool.kind == SHELL else tc.name
+        if kind != "command":
+            try:
+                self.ctx.workspace.writable(str(tc.args.get("path", "")))
+            except Denied:
+                return None   # the tool refuses it anyway; nothing to ask
+            if self._allow_all_edits:
+                return None
+        elif str(tc.args.get("command", "")) in self._allowed_commands:
+            return None
+        digest = hashlib.sha256(json.dumps([tc.name, tc.args], sort_keys=True, default=str).encode()).hexdigest()[:16]
+        self.pending = {"id": tc.id, "kind": kind}
+        self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=preview(self.ctx, kind, tc.args), digest=digest)
+        try:
+            while True:
+                self._read_inbox()
+                answer = self._answers.pop(tc.id, None)
+                if answer is not None:
+                    break
+                if self._stop_requested.is_set():
+                    answer = {"answer": "no", "reason": "the person stopped the run"}
+                    break
+                time.sleep(0.1)
+        finally:
+            self.pending = None
+        choice, reason = str(answer.get("answer", "")), " ".join(str(answer.get("reason") or "").split())[:500]
+        self.transcript.event("approval", id=tc.id, answer=choice, reason=reason)
+        if choice == "yes":
+            return None
+        if choice == "all" and kind != "command":
+            self._allow_all_edits = True
+            return None
+        if choice == "same" and kind == "command":
+            self._allowed_commands.add(str(tc.args.get("command", "")))
+            return None
+        return (f"the person said no to this {kind}." + (f" Their reason: {reason}" if reason else "")
+                + " Do not make the same change another way. Change your approach, or say what you need.")
+
     def _run_tools(self, calls: tuple[ToolCall, ...]) -> list[Message]:
         together = len(calls) > 1 and all(tc.name in self.tools and self.tools[tc.name].kind in PARALLEL_KINDS for tc in calls)
         if together:
@@ -499,6 +575,9 @@ class Agent:
         else:
             try:
                 check_args(tool, tc.args)
+                refusal = self._approval(tool, tc)
+                if refusal is not None:
+                    raise ToolError(refusal)
                 text = tool.run(self.ctx, tc.args)
                 error = False
             except (ToolError, Denied) as e:

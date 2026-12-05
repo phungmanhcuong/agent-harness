@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -214,10 +215,20 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
         # keeping a pipe open, and a flood of output does not sit in memory.
         with tempfile.TemporaryFile() as out:
             proc = subprocess.Popen(argv, cwd=ws.root, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                code: int | None = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                code = None
+            # Wait in small steps, so that a person's Ctrl-C (ctx.cancel) stops the command at once.
+            deadline = time.monotonic() + timeout
+            code: int | None = None
+            cancelled = False
+            while True:
+                try:
+                    code = proc.wait(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if ctx.cancel.is_set():
+                        cancelled = True
+                        break
+                    if time.monotonic() >= deadline:
+                        break
             # The whole process group, also after a normal end: a background child must not live on.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -237,7 +248,10 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
                 out.seek(size - MAX_OUTPUT * 4)
                 raw = head + out.read()
                 omitted = size - len(raw)
-        return code, _cut(raw.decode("utf-8", errors="replace"), omitted)
+        text = _cut(raw.decode("utf-8", errors="replace"), omitted)
+        if cancelled:
+            text += "\n[cancelled by the person]"
+        return code, text
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -248,6 +262,8 @@ def _shell(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError("empty command")
     timeout = min(MAX_TIMEOUT, max(1, int(a.get("timeout", DEFAULT_TIMEOUT))))
     code, out = run_command(ctx, command, timeout)
+    if code is None and out.endswith("[cancelled by the person]"):
+        raise ToolError(f"the person cancelled this command\n{out}")
     if code is None:
         raise ToolError(f"timed out after {timeout} s and was stopped\n{out}")
     body = out if out.strip() else "(no output)"

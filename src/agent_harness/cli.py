@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import signal
 import sys
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 from .inbox import Inbox
 from .loop import Agent, Config, Result
@@ -13,6 +18,7 @@ from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
 from .modes import MODES, looks_like_test
 from .transcript import Listener
+from .ui.input import TerminalInput, start_reader
 from .ui.terminal import TerminalView, follow
 
 
@@ -22,17 +28,27 @@ def fake_from_file(path: str) -> FakeModel:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(data, list):
             raise ValueError("the top level must be a list of steps")
-        steps: list[Reply | str] = []
+        steps: list[Reply | str | Callable[[object], Reply]] = []
         for n, s in enumerate(data, 1):
             if isinstance(s, str):
                 steps.append(s)
             elif isinstance(s, dict):
-                steps.append(Reply(str(s.get("text", "")), tuple(ToolCall("", str(c["name"]), dict(c.get("args", {}))) for c in s.get("tool_calls", []))))
+                reply = Reply(str(s.get("text", "")), tuple(ToolCall("", str(c["name"]), dict(c.get("args", {}))) for c in s.get("tool_calls", [])))
+                wait = float(s.get("wait", 0))
+                steps.append(_after(wait, reply) if wait > 0 else reply)
             else:
                 raise ValueError(f"step {n} is neither a text nor an object")
     except (OSError, KeyError, TypeError, AttributeError, ValueError) as e:
         raise ValueError(f"bad model script {path}: {type(e).__name__}: {e}") from e
     return FakeModel(steps)
+
+
+def _after(seconds: float, reply: Reply) -> Callable[[object], Reply]:
+    """A scripted step that takes a while, as a real model does (used to test typing while the agent works)."""
+    def step(_: object) -> Reply:
+        time.sleep(seconds)
+        return reply
+    return step
 
 
 def make_model(name: str, allow_api_key: bool) -> Model:
@@ -73,6 +89,7 @@ def parser() -> argparse.ArgumentParser:
             m.add_argument("--check", default="", help="a command that must exit with 0 before the run counts as done, e.g. 'pytest -q'")
             m.add_argument("--net", action="store_true", help="allow the shell to use the network")
             m.add_argument("--unsafe-shell", action="store_true", help="run shell commands without a sandbox")
+            m.add_argument("--yes", action="store_true", help="do not ask before edits and commands (the default when not run from a terminal)")
     r = sub.add_parser("resume", help="continue an interrupted run")
     r.add_argument("run_dir")
     _common(r, resume=True)
@@ -105,6 +122,43 @@ def report(result: Result, config: Config) -> None:
         print(f"  - {problem}", file=err)
 
 
+@contextlib.contextmanager
+def talking(agent: Agent, view: TerminalView, someone_there: bool) -> Iterator[None]:
+    """While the agent works: lines typed in the terminal go to its inbox, and Ctrl-C pauses (once), stops (twice)
+    or quits at once (three times)."""
+    inbox = agent.inbox
+    if inbox is None:
+        yield
+        return
+    if someone_there:
+        start_reader(sys.stdin, TerminalInput(inbox.post, lambda: agent.pending, lambda: agent.paused,
+                                              lambda text: view.note(text)).handle)
+        view.hint = "   (Type a message and press Enter to send it to the agent. Ctrl-C pauses.)"
+    presses: list[float] = []
+
+    def on_interrupt(signum: int, frame: Any) -> None:
+        presses.append(time.monotonic())
+        agent.ctx.cancel.set()          # a running command stops at once
+        if len(presses) == 1:
+            agent.pause()
+            view.note("⏸  Pausing after this step (a running command is cancelled). Ctrl-C again stops the run.")
+        elif len(presses) == 2:
+            agent.stop()
+            view.note("⏹  Stopping after this step. Ctrl-C again quits at once.")
+        else:
+            raise KeyboardInterrupt
+
+    try:
+        old = signal.signal(signal.SIGINT, on_interrupt)
+    except ValueError:      # not the main thread (tests): no Ctrl-C handling
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     if a.command == "say":
@@ -132,7 +186,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     level = "quiet" if a.quiet else "verbose" if a.verbose else "normal"
     # The steps go to standard error, so standard output holds only the answer (for scripts and pipes).
-    listeners: list[Listener] = [TerminalView(sys.stderr, level=level, show_end=False)]
+    view = TerminalView(sys.stderr, level=level, show_end=False)
+    listeners: list[Listener] = [view]
+    someone_there = sys.stdin.isatty()
     try:
         model = make_model(a.model, a.allow_api_key)
         changes = {k: v for k, v in (("max_turns", a.max_turns), ("max_tokens", a.max_tokens)) if v is not None}
@@ -153,7 +209,9 @@ def main(argv: list[str] | None = None) -> int:
                 taken.append(f"report folder {config.report_dir}")
             taken += [f"{k}={getattr(config, k)}" for k in ("max_turns", "max_tokens", "window", "check_rounds")]
             print(f"Resuming with the settings of the record: {', '.join(taken)}. Only resume a run folder you trust.", file=sys.stderr)
-            result = agent.resume_run()
+            agent.config.ask = config.mode == "code" and someone_there
+            agent.ctx.options["ask"] = agent.config.ask
+            go = agent.resume_run
         else:
             config = Config(mode=a.command, **changes)
             if a.command == "research":
@@ -162,7 +220,12 @@ def main(argv: list[str] | None = None) -> int:
                     config.report_dir = str(Path(a.out).resolve())
             if a.command == "code":
                 config.check, config.net, config.unsafe_shell = a.check, a.net, a.unsafe_shell
-            result = Agent(model, a.dir, config, listeners=listeners).run(a.task)
+                config.ask = someone_there and not a.yes
+            agent = Agent(model, a.dir, config, listeners=listeners)
+            task = a.task
+            go = lambda: agent.run(task)  # noqa: E731
+        with talking(agent, view, someone_there):
+            result = go()
     except (ValueError, ModelError, OSError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 2
