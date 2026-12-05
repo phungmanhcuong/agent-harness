@@ -1,8 +1,9 @@
 """Keeping the conversation inside the model's window.
 
-Two tools: a large tool result is saved to a file and replaced by its head, its tail and the
-file's path; and when the conversation passes a share of the window, the older part is replaced
-by a summary, while the task and the latest turns stay word for word.
+Three steps, cheapest first. A large tool result is saved to a file and replaced by its head, its
+tail and the file's path. When the conversation passes a share of the window, old tool results are
+left out. Only if that is not enough, the older part is replaced by a summary written by the model,
+while the task and the latest turns stay word for word.
 """
 
 from __future__ import annotations
@@ -17,6 +18,12 @@ SPILL_CHARS = 20_000
 SPILL_KEEP = 4_000
 COMPACT_AT = 0.8
 KEEP_TAIL_SHARE = 0.25
+MASK_ENOUGH = 0.6        # if leaving out old tool results gets the conversation under this share, no summary is written
+MASK_MIN = 300           # shorter results are not worth leaving out
+MASK_MARK = "[result left out"
+PIN_SHARE = 0.1          # later user messages kept word for word, as a share of the window
+REGROW = 1.25            # after a compaction, the next one waits until the conversation is this much larger
+CHECK_PREFIX = "The harness checked your answer and found problems."
 
 SUMMARY_SYSTEM = """You write the handover note for an agent that continues this work with no other memory of it.
 Write plain text with these parts: Task (the user's request, in their words where possible); Done so far;
@@ -76,23 +83,45 @@ def render(messages: Sequence[Message]) -> str:
     return "\n\n".join(out)
 
 
-def compact(messages: list[Message], model: Model, window: int) -> list[Message] | None:
+def mask(messages: list[Message], cut: int) -> list[Message]:
+    """The conversation with the tool results before `cut` left out. The calls stay, so the model
+    still sees what it did; a result it needs again can be asked for again."""
+    out = []
+    for i, m in enumerate(messages):
+        if i < cut and m.role == "tool" and len(m.text) > MASK_MIN and not m.text.startswith(MASK_MARK):
+            m = Message("tool", f"{MASK_MARK} to save space ({len(m.text)} characters). Run the call again if it is needed.]",
+                        tool_call_id=m.tool_call_id, tool_name=m.tool_name, is_error=m.is_error)
+        out.append(m)
+    return out
+
+
+def compact(messages: list[Message], model: Model, window: int, cut: int | None = None) -> list[Message] | None:
     """The shorter conversation, or None when there is nothing to cut.
 
-    Kept word for word: the first message (the task), every later user message (steering and
-    check results are instructions, a summary could soften them) and the tail.
+    Kept word for word: the first message (the task), the newest of the later user messages up to
+    PIN_SHARE of the window (they are instructions; a summary could soften them) and the tail.
+    Findings of the harness's own end check are not pinned: once dealt with they are history.
     """
     if len(messages) < 4:
         return None
-    cut = split_point(messages, int(window * KEEP_TAIL_SHARE))
+    if cut is None:
+        cut = split_point(messages, int(window * KEEP_TAIL_SHARE))
     if cut <= 1:
         return None
     old, tail = messages[1:cut], messages[cut:]
     if not old:
         return None
+    pinned: list[Message] = []
+    budget = int(window * PIN_SHARE)
+    for m in reversed(old):
+        if m.role != "user" or m.text.startswith(CHECK_PREFIX):
+            continue
+        budget -= size([m])
+        if budget < 0:
+            break
+        pinned.insert(0, m)
     reply = model.complete(SUMMARY_SYSTEM, [Message("user", render([messages[0], *old]))], [])
     summary = reply.text.strip()
     if not summary:
         return None
-    users = [m for m in old if m.role == "user"]
-    return [messages[0], Message("summary", summary), *users, *tail]
+    return [messages[0], Message("summary", summary), *pinned, *tail]

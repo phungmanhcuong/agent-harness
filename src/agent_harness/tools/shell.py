@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -32,11 +33,14 @@ SECRET_PATHS = (".ssh", ".aws", ".gnupg", ".netrc", ".zshrc", ".zshenv", ".zprof
                 ".npmrc", ".pypirc", ".kube", ".git-credentials", "Library/Keychains", "Library/Cookies")
 
 
+_URL_WITH_PASSWORD = re.compile(r"://[^/@\s:]+:[^/@\s]+@")
+
+
 def clean_env(env: dict[str, str]) -> dict[str, str]:
     out = {}
     for k, v in env.items():
         up = k.upper()
-        if any(w in up for w in SECRET_WORDS) or up.startswith(SECRET_PREFIXES):
+        if any(w in up for w in SECRET_WORDS) or up.startswith(SECRET_PREFIXES) or _URL_WITH_PASSWORD.search(v):
             continue
         out[k] = v
     return out
@@ -78,11 +82,21 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
                 rules.append(f"(deny file-write* (subpath {_q(w / d)}))")
         for s in SECRET_PATHS:
             rules.append(f"(deny file-read* (subpath {_q(home / s)}))")
+        # Asking the system to start a program (open, launchd jobs, AppleEvents to other programs) would
+        # run it outside this sandbox. The keychain is closed as well.
+        rules += [
+            "(deny lsopen)", "(deny job-creation)", "(deny appleevent-send)",
+            '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.open")'
+            ' (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))',
+        ]
         if not net:
             rules.append("(deny network*)")
         return ["sandbox-exec", "-p", "\n".join(rules), "/bin/sh", "-c", command]
     if kind == "bwrap":
-        argv = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]
+        # --new-session: no access to the caller's terminal. --unshare-pid with a fresh /proc: the harness
+        # process and its environment are not visible.
+        argv = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc",
+                "--unshare-ipc", "--new-session", "--die-with-parent"]
         for w in (*write_roots, tmp):
             argv += ["--bind", str(w), str(w)]
         for w in write_roots:

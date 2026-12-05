@@ -28,10 +28,10 @@ def research(ws: Path, steps: list) -> tuple[Agent, FakeModel]:
 
 
 def test_research_report_with_fetched_sources_passes(ws: Path, site: str) -> None:
-    conftest.PAGES["/paper"] = (200, "text/html", "<p>The limit is 42.</p>", {})
+    conftest.PAGES["/paper"] = (200, "text/html", "<p>The measured limit is 42 requests per second.</p>", {})
     a, model = research(ws, [
         calls(call("web_fetch", url=site + "/paper")),
-        calls(call("write", path="out/report.md", content=f"The limit is 42 ({site}/paper).\n")),
+        calls(call("write", path="out/report.md", content=f"The limit is 42.\n\n> \"The measured limit is 42 requests per second.\" ({site}/paper)\n")),
         "Report written: the limit is 42.",
     ])
     r = a.run("What is the limit?")
@@ -41,9 +41,9 @@ def test_research_report_with_fetched_sources_passes(ws: Path, site: str) -> Non
 
 
 def test_research_citing_a_page_that_was_never_fetched_is_sent_back(ws: Path, site: str) -> None:
-    conftest.PAGES["/paper"] = (200, "text/html", "<p>The limit is 42.</p>", {})
+    conftest.PAGES["/paper"] = (200, "text/html", "<p>The measured limit is 42 requests per second.</p>", {})
     a, model = research(ws, [
-        calls(call("write", path="out/report.md", content=f"The limit is 42 ({site}/paper) and 43 (https://made-up.example/x).\n")),
+        calls(call("write", path="out/report.md", content=f"The limit is 42 and 43 (https://made-up.example/x).\n\n> \"The measured limit is 42 requests per second.\" ({site}/paper)\n")),
         "Done.",
         calls(call("web_fetch", url=site + "/paper"), call("read", path="out/report.md")),
         calls(call("edit", path="out/report.md", old=" and 43 (https://made-up.example/x)", new="")),
@@ -77,12 +77,12 @@ def test_research_cannot_write_outside_the_report_folder_or_run_commands(ws: Pat
 
 
 def test_pages_fetched_by_a_sub_agent_may_be_cited_by_the_parent(ws: Path, site: str) -> None:
-    conftest.PAGES["/paper"] = (200, "text/plain", "The limit is 42.", {})
+    conftest.PAGES["/paper"] = (200, "text/plain", "The measured limit is 42 requests per second.", {})
     a, model = research(ws, [
         calls(call("spawn", task=f"Fetch {site}/paper and report the limit with its URL.")),
         calls(call("web_fetch", url=site + "/paper")),
         f"The limit is 42 ({site}/paper).",
-        calls(call("write", path="out/report.md", content=f"The limit is 42 ({site}/paper).")),
+        calls(call("write", path="out/report.md", content=f"> \"The measured limit is 42 requests per second.\" ({site}/paper)")),
         "Done.",
     ])
     assert a.run("q").status == DONE
@@ -128,3 +128,20 @@ def test_code_mode_shell_cannot_leave_the_workspace(ws: Path) -> None:
 def test_code_without_a_check_command_has_no_end_check(ws: Path) -> None:
     a, model = code(ws, ["Nothing to do."])
     assert a.run("q").status == DONE and "The task is done only when" not in model.calls[0][0]
+
+
+def test_research_does_not_read_the_workspace_unless_asked(ws: Path) -> None:
+    """A web page can carry instructions; a model that follows them must not find private files to send out."""
+    (ws / ".env").write_text("API_SECRET=abc")
+    a, model = research(ws, [calls(call("read", path=".env"), call("search", pattern="SECRET"), call("list")),
+                             calls(call("write", path="out/notes.md", content="n")), calls(call("read", path="out/notes.md")), *["Done."] * 4])
+    a.run("q")
+    first = [m.text for m in model.calls[1][1] if m.role == "tool"]
+    assert all(t.startswith("ERROR: not readable in this mode") and "readable: out" in t for t in first), first
+    assert model.calls[3][1][-1].text == "1\tn"  # its own report folder is readable
+    assert "cannot read the other files" in model.calls[0][0]
+
+    model = FakeModel([calls(call("read", path=".env")), *["Done."] * 4])
+    b = Agent(model, ws, Config(mode="research", report_dir=str(ws / "out"), read_workspace=True))
+    b.run("q")
+    assert "API_SECRET" in model.calls[1][1][-1].text and "can be read" in model.calls[0][0]

@@ -51,6 +51,8 @@ def parser() -> argparse.ArgumentParser:
         _common(m)
         if mode == "research":
             m.add_argument("--out", default="", help="folder for the report (default: <dir>/reports/<run>)")
+            m.add_argument("--read-workspace", action="store_true",
+                           help="let the agent read the files in --dir (off by default: web pages are untrusted, and what it can read it can leak)")
         if mode == "code":
             m.add_argument("--check", default="", help="a command that must exit with 0 before the run counts as done, e.g. 'pytest -q'")
             m.add_argument("--net", action="store_true", help="allow the shell to use the network")
@@ -67,6 +69,8 @@ def report(result: Result, out: object = None) -> None:
     u = result.usage
     print(f"\n[{result.status}] {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens, "
           f"{u.compactions} compactions. Run folder: {result.run_dir}", file=sys.stderr)
+    if result.changed:
+        print(f"  Files changed by edit and write (shell commands are not tracked): {', '.join(result.changed)}", file=sys.stderr)
     for problem in result.problems:
         print(f"  - {problem}", file=sys.stderr)
 
@@ -80,8 +84,10 @@ def main(argv: list[str] | None = None) -> int:
             result = Agent.resume(model, a.run_dir, **changes).resume_run()
         else:
             config = Config(mode=a.command, **changes)
-            if a.command == "research" and a.out:
-                config.report_dir = str(Path(a.out).resolve())
+            if a.command == "research":
+                config.read_workspace = a.read_workspace
+                if a.out:
+                    config.report_dir = str(Path(a.out).resolve())
             if a.command == "code":
                 config.check, config.net, config.unsafe_shell = a.check, a.net, a.unsafe_shell
             result = Agent(model, a.dir, config).run(a.task)

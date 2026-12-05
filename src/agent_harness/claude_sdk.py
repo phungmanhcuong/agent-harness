@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 from collections.abc import Sequence
 from typing import Any
 
@@ -91,14 +92,17 @@ class ClaudeSDKModel:
     async def _call(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
         from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
-        options = ClaudeAgentOptions(
-            tools=[], system_prompt=_system(system, tools), max_turns=3, setting_sources=[],
-            output_format={"type": "json_schema", "schema": SCHEMA}, model=self.model,
-        )
         result: Any = None
-        async for m in query(prompt=_prompt(messages), options=options):
-            if isinstance(m, ResultMessage):
-                result = m
+        # An empty folder of its own: the CLI must not start in the workspace, where a project's own
+        # .claude settings, hooks or MCP servers could be picked up.
+        with tempfile.TemporaryDirectory(prefix="harness-model-") as empty:
+            options = ClaudeAgentOptions(
+                tools=[], system_prompt=_system(system, tools), max_turns=3, setting_sources=[], strict_mcp_config=True,
+                permission_mode="dontAsk", cwd=empty, output_format={"type": "json_schema", "schema": SCHEMA}, model=self.model,
+            )
+            async for m in query(prompt=_prompt(messages), options=options):
+                if isinstance(m, ResultMessage):
+                    result = m
         if result is None:
             raise ModelError("the SDK returned no result message")
         if result.is_error:

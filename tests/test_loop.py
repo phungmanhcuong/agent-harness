@@ -71,7 +71,7 @@ def test_same_calls_again_and_again_end_the_run(ws: Path) -> None:
     a = Agent(model, ws, Config(same_call_limit=5))
     r = a.run("q")
     assert r.status == STUCK and r.usage.model_calls == 5
-    assert "same calls as in the last 2 turn(s)" in [m for m in a.messages if m.role == "tool"][2].text
+    assert "returned the same result 3 times" in [m for m in a.messages if m.role == "tool"][2].text
 
 
 def test_token_limit(ws: Path) -> None:
@@ -166,7 +166,8 @@ class Summarising:
 
 def test_compaction_keeps_the_task_the_tail_and_user_messages(ws: Path) -> None:
     (ws / "big.txt").write_text("y" * 3000)
-    model = Summarising([*[calls(call("read", path="big.txt", limit=i + 1)) for i in range(8)], ANSWER])
+    # long assistant turns: leaving out old tool results is not enough here, so a summary is written
+    model = Summarising([*[calls(call("read", path="big.txt", limit=i + 1), text="thinking " * 300) for i in range(8)], ANSWER])
     a = Agent(model, ws, Config(window=4000))
     a.steer("Remember: answer in one line.")
     r = a.run("The task text")

@@ -15,7 +15,7 @@ three modes, because the three uses need different rules:
 | Mode | The task | May change | Done when |
 |---|---|---|---|
 | `explore` | answer a question about a code base | nothing | every `path:line` in the answer exists |
-| `research` | answer a question from web sources | only its report folder | every URL in the report was fetched in this run |
+| `research` | answer a question from web sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
 | `code` | change code | only the workspace, inside a sandbox | the check command exits with 0 |
 
 ## The loop
@@ -38,8 +38,8 @@ task ──► ask the model ──► tool calls? ──yes──► run them �
   and a failed check goes back to the model as a message with the findings, up to 3 times (`check_rounds`). After
   that the run ends with the status `check_failed`, never `done`.
 - **Other ways a run ends:** the turn limit (50), the token limit for the whole run including sub-agents
-  (3,000,000), a model call that fails 3 times, and the same tool calls with the same arguments 5 turns in a row
-  (`stuck`; from the third repeat the model is told). mini-swe-agent has no turn limit by default and codex and
+  (3,000,000), a model call that fails 3 times, and the same tool call returning the same result 5 times in
+  one run, with or without other calls between (`stuck`; from the third time the model is told). mini-swe-agent has no turn limit by default and codex and
   pi have none in the code read; a limit costs nothing and stops a run that will not end by itself.
 - **Messages during a run.** `Agent.steer(text)` queues a user message; it is read before the next model call,
   and an answer given while a message waits does not end the run. pi and codex have the same queue.
@@ -63,6 +63,9 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
 - **Cost of this choice:** the whole conversation is sent again on every call and nothing is streamed. A client
   for the Messages API with native tool calls and prompt caching would be cheaper for long runs; it fits behind
   the same interface and is not built.
+- **Kept apart from the workspace.** The Claude CLI is started in an empty temp folder, with no setting sources
+  and only the MCP servers named by the harness (none), so a project's own `.claude` settings, hooks or MCP
+  servers are not loaded.
 - **A guard:** if `ANTHROPIC_API_KEY` is set, the Claude CLI bills that key instead of the login, so the model
   refuses to start unless `--allow-api-key` is given.
 
@@ -96,11 +99,19 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 2. **Paths.** Every path goes through `os.path.realpath` before it is compared with the allowed folders, so `..`
    and symbolic links cannot leave them. Reads are limited to the workspace; writes to the mode's write folders
    (`explore`: none; `research`: the report folder; `code`: the workspace). `.git/` and `.harness/` are never
-   written by a tool: a hook written into `.git/hooks` would run outside every rule.
+   written by a tool, in any letter case (`.GIT` is `.git` on a macOS disk): a hook written into `.git/hooks`
+   would run outside every rule. The records of other runs under `.harness/` cannot be read.
+   **Research mode reads only its report folder** unless the run is started with `--read-workspace`. Web pages
+   are untrusted and can carry instructions; a model that can read private files and fetch any URL can be led to
+   send the one through the other.
 3. **The shell runs in the operating system's sandbox**: `sandbox-exec` on macOS, `bwrap` on Linux, the same two
    mechanisms codex and gemini-cli use. Writes are possible only in the workspace and a private temp folder, the
    network is off unless the run is started with `--net`, and environment variables whose names look like
-   secrets (`*KEY*`, `*TOKEN*`, `AWS_*`, `GH_*` and others) are not passed on. Without a working sandbox the
+   secrets (`*KEY*`, `*TOKEN*`, `AWS_*`, `GH_*` and others) or whose value is a URL with a password are not
+   passed on. On macOS the profile also forbids asking the system to start a program (`open`, launchd jobs,
+   AppleEvents) and closes the keychain; without that rule a test on this project's own first profile started
+   an application outside the sandbox. On Linux the command gets its own session and process list, so it
+   cannot type into the caller's terminal or read the harness's environment from `/proc`. Without a working sandbox the
    shell tool refuses to run; `--unsafe-shell` turns that off on purpose. 8 of the 10 surveyed coding harnesses
    have no sandbox on the host and rely on asking the user or on matching the command text.
 
@@ -111,9 +122,17 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 - On Linux, `bwrap` can protect `.git/` only when it exists: in a workspace without one, a shell command can
   create it. On macOS it cannot. The file tools refuse `.git/` on both.
 - There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
-- `web_fetch` refuses private and local addresses, also after a redirect. The check resolves the host name once
-  and the fetch resolves it again, so a DNS answer that changes in between could get past it.
+- The macOS profile starts from "allow" and forbids what is listed above. A profile that starts from "deny" and
+  allows only what a build needs would be stronger; it is not built.
 - With `--net`, a command in `code` mode can send workspace content anywhere.
+
+## Web access
+
+`web_fetch` takes only `http` and `https` URLs without a user name, refuses every address that is not public
+(loopback, private ranges, link-local, carrier-grade NAT), follows redirects itself so that every hop gets the
+same check, ignores proxy settings, and connects to exactly the address it checked. The last point closes DNS
+rebinding: a name that answers with a public address for the check and a local one for the fetch. The TLS
+certificate is still checked against the host name. The text of every fetched page is kept in the run folder.
 
 ## Keeping the conversation inside the window
 
@@ -121,12 +140,24 @@ Rules are enforced in code at three levels. None of them depends on the model ob
   replaced by its first and last 2,000 characters and the file's path; the model can `read` or `search` the
   file. 6 surveyed harnesses do this; cutting the middle away for good (codex, mini-swe-agent) loses the part
   the model may need next.
-- **Compaction at 80% of the window.** The older part of the conversation is replaced by a summary written by
-  the model. Kept word for word: the task, every later user message (steering and check findings are
-  instructions, and a summary could soften them) and the newest part, about a quarter of the window. The cut
-  never falls between a tool call and its results. The surveyed thresholds run from 50% (gemini-cli) to 90%
-  (codex, cline); 80% is goose's value.
-- **Token counts are estimates** (4 characters per token) when the model reports none.
+- **At 80% of the window, old tool results are left out first.** The calls stay in the conversation, so the
+  model still sees what it did, and each result is replaced by one line saying it was left out. If that brings
+  the conversation under 60% of the window, nothing else happens and no model call is spent. A study on
+  SWE-bench Verified found that leaving out old tool output costs about half as much as keeping everything and
+  solves as many tasks as summaries written by a model (Lindenbauer et al., "The Complexity Trap",
+  https://arxiv.org/abs/2508.21433).
+- **Only if that is not enough, the older part is replaced by a summary** written by the model. Kept word for
+  word: the task, the newest later user messages up to 10% of the window (they are instructions, and a summary
+  could soften them) and the newest part, about a quarter of the window. Findings of the harness's own end
+  check are not kept word for word: once dealt with they are history. The cut never falls between a tool call
+  and its results. The surveyed thresholds run from 50% (gemini-cli) to 90% (codex, cline); 80% is goose's.
+- **After either step, files must be read again before they are changed**, because what the model knew of them
+  may be gone.
+- **No retry storm.** When a compaction cannot get under the limit (a task text larger than the window, say),
+  the next one waits until the conversation has grown by a quarter.
+- **Token counts.** The size check uses 4 characters per token, corrected by the model's own count of the last
+  call. Without that correction, code and JSON (2 to 3 characters per token) would overflow the window before
+  the check noticed. cline learns the same factor.
 
 ## Sub-agents
 
@@ -145,12 +176,14 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 | Mode | Check | What it does not check |
 |---|---|---|
 | `explore` | The answer has at least one `path:line`, and each one points at a line that exists in a file inside the workspace. | That the line says what the answer claims. |
-| `research` | `report.md` exists in the report folder, cites at least one URL, and every URL in it was fetched successfully in this run (by the agent or a sub-agent). | That the page supports the claim next to it. |
-| `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. |
+| `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote line, `> "sentence" (URL)`, of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing and typographic quotes are ignored). | That the quote means what the report says it means, or that the other sentences about that source are supported. |
+| `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests: the harness lists the files changed by `edit` and `write` at the end, and reading that list is the user's part. |
 
 These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the
-citation from memory and the "all tests pass" that was never run. None of the 5 surveyed research harnesses
-checks a citation in code. They are not proof of a correct answer.
+citation from memory, the misquoted figure and the "all tests pass" that was never run. None of the 5 surveyed
+research harnesses checks a citation in code. They are not proof of a correct answer: studies of research
+agents report that a link that works says little about whether the page supports the claim, which is why the
+quote check exists and why its limit is stated.
 
 ## The record of a run, and resuming
 
@@ -162,7 +195,7 @@ pi use the same kind of file.
 `harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. A tool call that was cut
 off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
 result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
-changed. Fetched pages are remembered.
+changed. Fetched pages and their text are remembered. Turn and token limits start again from zero.
 
 ## Not built
 

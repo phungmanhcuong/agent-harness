@@ -30,6 +30,10 @@ class Context:
     seen: dict[str, tuple[int, int]] = field(default_factory=dict)
     # URLs that web_fetch really got, for the research end check.
     fetched: set[str] = field(default_factory=set)
+    # normalised URL -> the page's text, for the quote check.
+    pages: dict[str, str] = field(default_factory=dict)
+    # files written by edit or write, as shown to the model.
+    changed: set[str] = field(default_factory=set)
     options: dict[str, Any] = field(default_factory=dict)
 
 

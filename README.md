@@ -7,7 +7,7 @@ done, with a check the model cannot talk its way past.
 | Mode | You ask | The agent may change | The run is done when |
 |---|---|---|---|
 | `explore` | a question about a code base | nothing | every `path:line` in the answer exists |
-| `research` | a question to answer from sources | only its report folder | every URL in the report was fetched in this run |
+| `research` | a question to answer from sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
 | `code` | a change to make | only the workspace, in a sandbox | your check command exits with 0 |
 
 It is about 1,200 statements with no dependency besides the model client. It was built after reading the source
@@ -51,6 +51,7 @@ The exit code is 0 for `done`, 1 for any other end (`check_failed`, `turn_limit`
 | `--max-turns N` | all | model calls before the run stops; default 50 |
 | `--max-tokens N` | all | tokens for the whole run, sub-agents included; default 3,000,000 |
 | `--out DIR` | research | where the report goes |
+| `--read-workspace` | research | let the agent read the files in `--dir`; off by default |
 | `--check CMD` | code | a command that must exit with 0 |
 | `--net` | code | let shell commands use the network |
 | `--unsafe-shell` | code | run shell commands without a sandbox |
@@ -61,8 +62,10 @@ The exit code is 0 for `done`, 1 for any other end (`check_failed`, `turn_limit`
 ## What the agent can and cannot do
 
 - **explore:** read, list and search files inside the workspace. No tool that changes anything exists in this mode.
-- **research:** the same, plus web search and fetch, and writing inside its report folder. No shell.
-- **code:** the same as explore, plus edit and write inside the workspace and a shell. The shell runs in the
+- **research:** web search and fetch, and reading and writing inside its report folder. No shell, and no access to
+  the other files of the workspace unless you pass `--read-workspace`: a web page can carry instructions, and a
+  model that can read your files and fetch any URL can be led to send one through the other.
+- **code:** read, list and search as in explore, plus edit and write inside the workspace and a shell. The shell runs in the
   operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): it cannot write outside the workspace, has no
   network unless you pass `--net`, and does not get environment variables that look like secrets.
 - In every mode `.git/` and `.harness/` are never written by a tool, and sub-agents can only read.

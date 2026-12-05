@@ -151,3 +151,27 @@ def test_argument_checks() -> None:
     for bad, word in cases:
         with pytest.raises(ToolError, match=word):
             check_args(READ_TOOL, bad)
+
+
+def test_protected_folders_whatever_the_letter_case(ctx: Context, ws: Path) -> None:
+    # On a disk that ignores case (the macOS default) .GIT is .git.
+    (ws / ".git" / "hooks").mkdir(parents=True)
+    for path in [".GIT/hooks/pre-commit", ".Git/config", ".HARNESS/x", "src/../.GIT/hooks/x"]:
+        with pytest.raises(Denied, match="protected"):
+            WRITE_TOOL.run(ctx, {"path": path, "content": "x"})
+    assert list((ws / ".git" / "hooks").iterdir()) == []
+
+
+def test_other_runs_are_not_readable(ws: Path) -> None:
+    old = ws / ".harness" / "runs" / "old"
+    mine = ws / ".harness" / "runs" / "mine"
+    old.mkdir(parents=True)
+    mine.mkdir()
+    (old / "transcript.jsonl").write_text("SECRET-OF-AN-OLD-RUN")
+    (mine / "outputs.txt").write_text("my own output")
+    c = Context(Workspace.make(ws, (), mine))
+    assert "my own output" in READ_TOOL.run(c, {"path": ".harness/runs/mine/outputs.txt"})
+    with pytest.raises(Denied, match="other runs"):
+        READ_TOOL.run(c, {"path": ".harness/runs/old/transcript.jsonl"})
+    assert "SECRET" not in SEARCH_TOOL.run(c, {"pattern": "SECRET", "path": ".harness"})
+    assert "old" not in LIST_TOOL.run(c, {"glob": ".harness/runs/*/*"})

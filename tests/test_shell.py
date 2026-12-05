@@ -95,3 +95,31 @@ def test_timeout_stops_the_command_and_its_children(ctx: Context) -> None:
 def test_long_output_is_cut_in_the_middle(ctx: Context) -> None:
     out = SHELL_TOOL.run(ctx, {"command": "python3 -c \"print('A' * 50000 + 'END')\""})
     assert len(out) < 31_000 and out.rstrip().endswith("END") and "characters cut" in out
+
+
+def test_env_values_with_a_password_in_a_url_are_dropped() -> None:
+    env = clean_env({"DATABASE_URL": "postgres://app:s3cret@db/x", "DOCS_URL": "https://example.org/a", "GIT_AUTHOR_NAME": "A"})
+    assert env == {"DOCS_URL": "https://example.org/a", "GIT_AUTHOR_NAME": "A"}
+
+
+@pytest.mark.skipif(sandbox_kind() != "sandbox-exec", reason="macOS only")
+def test_macos_sandbox_cannot_start_programs_outside_itself(ctx: Context) -> None:
+    # `open` asks the system to start a program, which would then run outside the sandbox.
+    _, out = run_command(ctx, "open -g -a Calculator 2>&1; echo rc=$?")
+    assert "rc=0" not in out, out
+    _, out = run_command(ctx, "osascript -e 'tell application \"Finder\" to return count of windows' 2>&1; echo rc=$?")
+    assert "rc=0" not in out, out
+
+
+def test_linux_sandbox_has_its_own_session_and_process_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("agent_harness.tools.shell.sandbox_kind", lambda: "bwrap")
+    argv = sandbox_command("true", tmp_path, (tmp_path,), tmp_path, False)
+    assert {"--new-session", "--unshare-pid", "--unshare-net", "--die-with-parent"} <= set(argv)
+    assert "--unshare-net" not in sandbox_command("true", tmp_path, (tmp_path,), tmp_path, True)
+
+
+@pytest.mark.skipif(sandbox_kind() != "bwrap", reason="Linux only")
+def test_linux_sandbox_cannot_see_the_harness_process(ctx: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROBE_FOR_TEST", "visible-in-parent")
+    _, out = run_command(ctx, "cat /proc/*/environ 2>/dev/null | tr '\\0' '\\n' | grep -c visible-in-parent; ls /proc | grep -c '^[0-9]'")
+    assert out.splitlines()[0] == "0", out

@@ -6,14 +6,18 @@ address (also not through a redirect), and the text comes back marked as page co
 
 from __future__ import annotations
 
+import hashlib
 import html
+import http.client
 import ipaddress
 import re
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 
 from . import WEB, Context, Tool, ToolError, params
@@ -36,24 +40,71 @@ def norm_url(url: str) -> str:
     return urllib.parse.urlunsplit((p.scheme.lower(), host + port, p.path.rstrip("/") or "/", p.query, ""))
 
 
-def check_url(url: str, allow_private: bool = False) -> None:
+def check_url(url: str, allow_private: bool = False) -> str:
+    """Refuse anything but a plain http(s) URL to a public address. Returns the address to connect to:
+    the fetch must use exactly this one, or a second DNS answer could point somewhere else."""
     p = urllib.parse.urlsplit(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         raise ToolError(f"only http and https URLs can be fetched: {url}")
     if p.username or p.password:
         raise ToolError("URLs with a user name or password are not fetched")
-    if allow_private:
-        return
     try:
         infos = socket.getaddrinfo(p.hostname, p.port or (443 if p.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-    except socket.gaierror as e:
+    except (socket.gaierror, UnicodeError) as e:
         raise ToolError(f"cannot resolve {p.hostname}: {e}") from e
-    for info in infos:
-        ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if not ip.is_global:
-            raise ToolError(f"{p.hostname} is a private or local address ({ip}); not fetched")
+    addresses = [str(info[4][0]) for info in infos]
+    if not allow_private:
+        for address in addresses:
+            ip = ipaddress.ip_address(address.split("%")[0])
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                ip = ip.ipv4_mapped
+            if not ip.is_global:
+                raise ToolError(f"{p.hostname} is a private or local address ({ip}); not fetched")
+    if not addresses:
+        raise ToolError(f"cannot resolve {p.hostname}")
+    return addresses[0]
+
+
+class _PinnedHTTP(http.client.HTTPConnection):
+    """Connects to the address that was checked, whatever the host name resolves to now."""
+
+    pinned = ""
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self.pinned, self.port), self.timeout)
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    pinned = ""
+    tls: ssl.SSLContext
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self.pinned, self.port), self.timeout)
+        # The certificate is still checked against the host name, not the address.
+        self.sock = self.tls.wrap_socket(raw, server_hostname=self.host)
+
+
+def _pinned_opener(address: str) -> urllib.request.OpenerDirector:
+    tls = ssl.create_default_context()
+
+    class Plain(_PinnedHTTP):
+        pinned = address
+
+    class Secure(_PinnedHTTPS):
+        pinned = address
+
+    Secure.tls = tls
+
+    class H(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(Plain, req)
+
+    class S(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(Secure, req)
+
+    # ProxyHandler({}): no proxy from the environment, or the checked address would not be the one contacted.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, H, S)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -112,9 +163,8 @@ def page_text(body: str) -> tuple[str, str]:
 
 def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
     """GET with our own redirect loop, so every hop is checked. Returns (final url, content type, body)."""
-    opener = urllib.request.build_opener(_NoRedirect)
     for _ in range(MAX_REDIRECTS + 1):
-        check_url(url, allow_private)
+        opener = _pinned_opener(check_url(url, allow_private))
         req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"})
         try:
             with opener.open(req, timeout=TIMEOUT) as r:
@@ -133,6 +183,22 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
         except LookupError:
             return url, kind, data[:MAX_BYTES].decode("utf-8", errors="replace")
     raise ToolError(f"more than {MAX_REDIRECTS} redirects")
+
+
+def _page_file(run_dir: Path, url: str) -> Path:
+    return run_dir / "pages" / (hashlib.sha256(url.encode()).hexdigest()[:24] + ".txt")
+
+
+def store_page(run_dir: Path, url: str, text: str) -> None:
+    """Keep the page's text in the run folder, so the quote check also works after a resume."""
+    f = _page_file(run_dir, url)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+
+
+def load_page(run_dir: Path, url: str) -> str | None:
+    f = _page_file(run_dir, url)
+    return f.read_text(encoding="utf-8") if f.is_file() else None
 
 
 def _frame(url: str, title: str, text: str, start: int) -> str:
@@ -156,7 +222,10 @@ def _fetch(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError(f"{final} is {kind}, not text; it cannot be read by this tool")
     out = _frame(final, title, text, max(0, int(a.get("start", 0))))
     # Both spellings count as fetched: the one asked for and the one the redirects ended at.
-    ctx.fetched.update({norm_url(a["url"]), norm_url(final)})
+    for u in {norm_url(a["url"]), norm_url(final)}:
+        ctx.fetched.add(u)
+        ctx.pages[u] = text
+        store_page(ctx.workspace.run_dir, u, text)
     return out
 
 
@@ -184,7 +253,7 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
 
 FETCH_TOOL = Tool(
     "web_fetch", WEB,
-    f"Fetch a web page and return its text ({MAX_CHARS} characters per call; use start for more). Only fetched pages may be cited.",
+    f"Fetch a web page and return its text ({MAX_CHARS} characters per call; use start for more). Only fetched pages may be cited, and a quote must be copied from this text.",
     params(("url",), url=("string", "http or https URL"), start=("integer", "First character of the page text to return")),
     _fetch,
 )

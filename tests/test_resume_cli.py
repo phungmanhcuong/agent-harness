@@ -43,11 +43,11 @@ def test_resume_does_not_rerun_a_call_that_was_cut_off(ws: Path) -> None:
 
 
 def test_resume_keeps_fetched_pages_and_refuses_a_finished_run(ws: Path, site: str) -> None:
-    conftest.PAGES["/p"] = (200, "text/plain", "42", {})
+    conftest.PAGES["/p"] = (200, "text/plain", "The answer to everything is 42, they say.", {})
     cfg = Config(mode="research", report_dir=str(ws / "out"), max_turns=1, options={"allow_private_urls": True})
     first = Agent(FakeModel([calls(call("web_fetch", url=site + "/p"))]), ws, cfg)
     first.run("q")
-    model = FakeModel([calls(call("write", path="out/report.md", content=f"42 ({site}/p)")), "Done."])
+    model = FakeModel([calls(call("write", path="out/report.md", content=f'> "The answer to everything is 42, they say." ({site}/p)')), "Done."])
     again = Agent.resume(model, first.run_dir, max_turns=5)
     assert again.config.mode == "research" and again.resume_run().status == DONE
     with pytest.raises(ValueError, match="already finished"):
@@ -61,6 +61,12 @@ def test_load_rejects_a_file_that_is_not_a_transcript(tmp_path: Path) -> None:
     (tmp_path / "u.jsonl").write_text('not json\n{"type": "start"}\n')
     with pytest.raises(ValueError, match="line 1 is not JSON"):
         load(tmp_path / "u.jsonl")
+
+
+def test_resume_needs_a_run_folder(tmp_path: Path) -> None:
+    (tmp_path / "transcript.jsonl").write_text('{"type": "start", "config": {}}\n')
+    with pytest.raises(ValueError, match="not a run folder"):
+        Agent.resume(FakeModel([]), tmp_path)
 
 
 def script(tmp_path: Path, steps: list) -> str:

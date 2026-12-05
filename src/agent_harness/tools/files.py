@@ -141,6 +141,7 @@ def _edit(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError(f"old text is found {count} times in {shown}; add lines around it to make it unique, or set replace_all")
     full.write_bytes((text.replace(old, new) if a.get("replace_all") else text.replace(old, new, 1)).encode("utf-8"))
     ctx.seen[str(full)] = _stamp(full)
+    ctx.changed.add(shown)
     return f"edited {shown}: {count if a.get('replace_all') else 1} replacement(s)"
 
 
@@ -155,6 +156,7 @@ def _write(ctx: Context, a: dict[str, Any]) -> str:
     full.parent.mkdir(parents=True, exist_ok=True)
     full.write_bytes(a["content"].encode("utf-8"))
     ctx.seen[str(full)] = _stamp(full)
+    ctx.changed.add(shown)
     return f"{'replaced' if existed else 'created'} {shown} ({len(a['content'].splitlines())} lines)"
 
 

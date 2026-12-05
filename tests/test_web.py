@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+import http.server
+import shutil
+import ssl
+import subprocess
+import threading
+from pathlib import Path
+
 import pytest
 
 from agent_harness.tools import Context, ToolError
@@ -68,9 +75,9 @@ def test_redirect_to_a_private_address_is_refused(ro: Context, site: str, monkey
     # the first hop (the local test server) is let through; every later hop gets the real check
     seen: list[str] = []
 
-    def first_hop_only(url: str, allow_private: bool = False) -> None:
+    def first_hop_only(url: str, allow_private: bool = False) -> str:
         seen.append(url)
-        real(url, allow_private=len(seen) == 1)
+        return real(url, allow_private=len(seen) == 1)
 
     monkeypatch.setattr("agent_harness.tools.web.check_url", first_hop_only)
     with pytest.raises(ToolError, match="private or local"):
@@ -116,3 +123,55 @@ def test_norm_url() -> None:
     assert norm_url("HTTPS://E.org:443/a/#frag") == "https://e.org/a"
     assert norm_url("http://e.org") == "http://e.org/"
     assert norm_url("http://e.org:8080/a?x=1") == "http://e.org:8080/a?x=1"
+
+
+def test_fetch_connects_to_the_address_that_was_checked(ro: Context, site: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DNS rebinding: the name passes the check with a public address and then resolves to a local one.
+    Here the check is given the test server's address for a name that does not resolve at all, so the
+    fetch can only succeed if it connects to the checked address and never asks DNS again."""
+    conftest.PAGES["/a"] = (200, "text/plain", "pinned ok", {})
+    port = site.rsplit(":", 1)[1]
+    monkeypatch.setattr("agent_harness.tools.web.check_url", lambda url, allow_private=False: "127.0.0.1")
+    out = FETCH_TOOL.run(ro, {"url": f"http://name-that-does-not-resolve.invalid:{port}/a"})
+    assert "pinned ok" in out
+
+
+def test_proxy_settings_are_not_used(ro: Context, site: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    conftest.PAGES["/a"] = (200, "text/plain", "direct", {})
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    ro.options["allow_private_urls"] = True
+    assert "direct" in FETCH_TOOL.run(ro, {"url": site + "/a"})
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="needs the openssl command to make a test certificate")
+def test_https_is_pinned_and_the_certificate_is_checked_against_the_name(ro: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=good.test",
+                    "-addext", "subjectAltName=DNS:good.test", "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"secure page")
+
+        def log_message(self, *a: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    real = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda: real(cafile=str(cert)))
+    monkeypatch.setattr("agent_harness.tools.web.check_url", lambda url, allow_private=False: "127.0.0.1")
+    try:
+        assert "secure page" in FETCH_TOOL.run(ro, {"url": f"https://good.test:{port}/"})
+        with pytest.raises(ToolError, match="cannot fetch"):  # same server, but the certificate is not for this name
+            FETCH_TOOL.run(ro, {"url": f"https://other.test:{port}/"})
+    finally:
+        server.shutdown()
+        server.server_close()

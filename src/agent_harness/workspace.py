@@ -23,6 +23,16 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _protected(full: Path, root: Path) -> str:
+    """The protected folder `full` is in, or "". Letter case is ignored: on a disk that ignores
+    case (the macOS default) .GIT and .git are the same folder."""
+    if not _inside(full, root):
+        return ""
+    parts = full.relative_to(root).parts
+    first = parts[0].casefold() if parts else ""
+    return first if first in PROTECTED_DIRS else ""
+
+
 @dataclass(frozen=True)
 class Workspace:
     """`root` is what a run may read; `write_roots` is where it may write (empty = read-only)."""
@@ -30,14 +40,20 @@ class Workspace:
     root: Path
     write_roots: tuple[Path, ...] = ()
     run_dir: Path = field(default=Path())
+    # None: the whole workspace is readable. A tuple: only these folders (and the run's own folder).
+    read_roots: tuple[Path, ...] | None = None
 
     @staticmethod
-    def make(root: Path | str, write_roots: tuple[Path | str, ...] = (), run_dir: Path | str | None = None) -> Workspace:
+    def make(
+        root: Path | str, write_roots: tuple[Path | str, ...] = (), run_dir: Path | str | None = None,
+        read_roots: tuple[Path | str, ...] | None = None,
+    ) -> Workspace:
         r = _resolve(Path(root))
         if not r.is_dir():
             raise Denied(f"workspace is not a folder: {root}")
         rd = _resolve(Path(run_dir)) if run_dir else r / ".harness" / "runs" / "run"
-        return Workspace(r, tuple(_resolve(Path(w)) for w in write_roots), rd)
+        rr = None if read_roots is None else tuple(_resolve(Path(x)) for x in read_roots)
+        return Workspace(r, tuple(_resolve(Path(w)) for w in write_roots), rd, rr)
 
     def _full(self, path: str) -> Path:
         if "\x00" in path:
@@ -47,8 +63,17 @@ class Workspace:
 
     def readable(self, path: str) -> Path:
         full = self._full(path)
-        if not (_inside(full, self.root) or _inside(full, self.run_dir)):
+        if _inside(full, self.run_dir):
+            return full
+        if self.read_roots is not None:
+            if not any(_inside(full, r) for r in self.read_roots):
+                where = ", ".join(self.show(r) for r in self.read_roots)
+                raise Denied(f"not readable in this mode: {path} (readable: {where})")
+            return full
+        if not _inside(full, self.root):
             raise Denied(f"outside the workspace: {path}")
+        if _protected(full, self.root) == ".harness" and full != self.root / ".harness":
+            raise Denied(f"the records of other runs are not readable: {path}")
         return full
 
     def writable(self, path: str) -> Path:
@@ -56,10 +81,9 @@ class Workspace:
         if not any(_inside(full, w) for w in self.write_roots):
             where = ", ".join(self.show(w) for w in self.write_roots) or "nowhere (read-only mode)"
             raise Denied(f"not writable in this mode: {path} (writes are allowed in: {where})")
-        if _inside(full, self.root):
-            parts = full.relative_to(self.root).parts
-            if parts and parts[0] in PROTECTED_DIRS:
-                raise Denied(f"{parts[0]}/ is protected and is never written by a tool: {path}")
+        name = _protected(full, self.root)
+        if name:
+            raise Denied(f"{name}/ is protected and is never written by a tool: {path}")
         return full
 
     def show(self, full: Path) -> str:

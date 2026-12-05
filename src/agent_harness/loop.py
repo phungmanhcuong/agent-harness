@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -16,6 +17,7 @@ from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode
 from .tools import PARALLEL_KINDS, SPAWN, Context, Tool, ToolError, check_args, params
+from .tools.web import load_page
 from .transcript import Transcript, load
 from .workspace import Denied, Workspace
 
@@ -32,9 +34,10 @@ class Config:
     model_retries: int = 2
     parallel: int = 4
     sub_turns: int = 20
-    same_call_limit: int = 5         # the same tool calls this many turns in a row: stop
+    same_call_limit: int = 5         # the same tool call with the same result this many times: stop
     check: str = ""                  # code mode: a command that must exit with 0
     report_dir: str = ""             # research mode: where the report goes
+    read_workspace: bool = False     # research mode: may the agent read the workspace's files?
     net: bool = False
     unsafe_shell: bool = False
     options: dict[str, Any] = field(default_factory=dict)
@@ -47,6 +50,7 @@ class Result:
     usage: Usage
     run_dir: Path
     problems: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)   # files written by the edit and write tools
 
     @property
     def ok(self) -> bool:
@@ -93,9 +97,13 @@ class Agent:
                 write_roots = (c.report_dir,)
             if self.mode.name == "research":
                 Path(c.report_dir).mkdir(parents=True, exist_ok=True)
+        # Research reads the web, and a page can carry instructions. Unless the user asks for it, a research
+        # run therefore cannot read the workspace: there is nothing private for a misled model to send out.
+        read_roots = (c.report_dir,) if self.mode.name == "research" and not c.read_workspace else None
         self.ctx = Context(
-            Workspace.make(root, write_roots, self.run_dir), agent=self,
-            options={**c.options, "check": c.check, "report_dir": c.report_dir, "net": c.net, "unsafe_shell": c.unsafe_shell},
+            Workspace.make(root, write_roots, self.run_dir, read_roots), agent=self,
+            options={**c.options, "check": c.check, "report_dir": c.report_dir, "net": c.net, "unsafe_shell": c.unsafe_shell,
+                     "read_workspace": c.read_workspace},
         )
         base = _tools if _tools is not None else (*self.mode.tools, SPAWN_TOOL)
         self.tools: dict[str, Tool] = {t.name: t for t in base}
@@ -107,6 +115,9 @@ class Agent:
         self._subs = 0
         self._logged_fetched: set[str] = set()
         self._finished: dict[str, Any] | None = None
+        self._factor = 1.0          # real tokens per estimated token, learned from the model's own counts
+        self._compact_floor = 0     # the size right after the last compaction
+        self._repeats: dict[str, int] = {}
 
     # -- public -----------------------------------------------------------------------------
 
@@ -136,12 +147,19 @@ class Agent:
         saved.update(changes)
         known = {f for f in Config.__dataclass_fields__ if f != "options"}
         config = Config(**{k: v for k, v in saved.items() if k in known})
-        root = run_dir.parents[2]  # <root>/.harness/runs/<run>
+        if run_dir.parent.name != "runs" or run_dir.parent.parent.name != ".harness":
+            raise ValueError(f"not a run folder (expected <workspace>/.harness/runs/<run>): {run_dir}")
+        root = run_dir.parents[2]
         agent = cls(model, root, config, run_dir=run_dir)
         agent.messages = list(loaded.messages)
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
         agent._finished = loaded.end
+        agent._subs = len(list(run_dir.glob("sub-*.jsonl")))
+        for url in loaded.fetched:
+            page = load_page(run_dir, url)
+            if page is not None:
+                agent.ctx.pages[url] = page
         return agent
 
     def resume_run(self) -> Result:
@@ -169,7 +187,6 @@ class Agent:
         c = self.config
         status, answer, problems = TURN_LIMIT, "", []
         check_rounds = 0
-        same, last_sig = 0, ""
         for _ in range(c.max_turns):
             self._drain_steering()
             if self._total_tokens() >= c.max_tokens:
@@ -196,27 +213,31 @@ class Agent:
                     break
                 check_rounds += 1
                 self.transcript.event("check_failed", round=check_rounds, problems=problems)
-                self._add(Message("user", "The harness checked your answer and found problems. Fix them, then give the final answer again.\n- " + "\n- ".join(problems)))
+                self._add(Message("user", context.CHECK_PREFIX + " Fix them, then give the final answer again.\n- " + "\n- ".join(problems)))
                 continue
-            sig = json.dumps([[tc.name, tc.args] for tc in calls], sort_keys=True, default=str)
-            same = same + 1 if sig == last_sig else 1
-            last_sig = sig
-            if same >= c.same_call_limit:
-                status, problems = STUCK, [f"the same tool calls were asked for {same} turns in a row"]
-                break
             results = self._run_tools(calls)
-            if same >= 3:
-                results[-1] = Message("tool", results[-1].text + f"\n[harness: these are the same calls as in the last {same - 1} turn(s), with the same arguments. Do something different, or give your answer.]",
-                                      tool_call_id=results[-1].tool_call_id, tool_name=results[-1].tool_name, is_error=results[-1].is_error)
+            worst = 0
+            for i, (tc, m) in enumerate(zip(calls, results, strict=True)):
+                # The same call with the same result, however many other calls came between.
+                key = hashlib.sha256(json.dumps([tc.name, tc.args, m.text], sort_keys=True, default=str).encode()).hexdigest()
+                n = self._repeats[key] = self._repeats.get(key, 0) + 1
+                worst = max(worst, n)
+                if n >= 3:
+                    results[i] = Message("tool", m.text + f"\n[harness: this call has returned the same result {n} times in this run. "
+                                         "Repeating it will not change anything: do something different, or give your answer.]",
+                                         tool_call_id=m.tool_call_id, tool_name=m.tool_name, is_error=m.is_error)
             for m in results:
                 self._add(m)
             self._log_fetched()
+            if worst >= c.same_call_limit:
+                status, problems = STUCK, [f"the same tool call returned the same result {worst} times"]
+                break
         if status == TURN_LIMIT:
             problems = [f"the turn limit of {c.max_turns} was reached"]
         if status != DONE and not answer:
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
         self.transcript.end(status, answer, {**asdict(self.usage), "tokens": self.usage.tokens})
-        return Result(status, answer, self.usage, self.run_dir, problems)
+        return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed))
 
     def _add(self, m: Message) -> None:
         self.messages.append(m)
@@ -257,8 +278,13 @@ class Agent:
                 error = e
                 self.transcript.event("model_error", attempt=attempt + 1, error=str(e))
                 continue
+            estimate = context.size(self.messages) + context.tokens(self.system())
             if not reply.input_tokens and not reply.output_tokens:  # a model that reports no usage
                 reply = Reply(reply.text, reply.tool_calls, context.size(self.messages), context.tokens(reply.text))
+            elif reply.input_tokens:
+                # The 4-characters rule can be far off (code, JSON, other scripts). The model's own count
+                # of this call says by how much; the next size checks use it.
+                self._factor = min(6.0, max(1.0, reply.input_tokens / max(1, estimate)))
             self._count(reply)
             return reply
         assert error is not None
@@ -266,18 +292,34 @@ class Agent:
 
     def _maybe_compact(self) -> None:
         c = self.config
-        if context.size(self.messages) <= c.window * context.COMPACT_AT:
+        f = self._factor
+        now = context.size(self.messages)
+        limit = c.window * context.COMPACT_AT / f
+        # After a compaction that could not get under the limit (a huge task text, say), wait until the
+        # conversation has grown again instead of paying for a new attempt every turn.
+        if now <= max(limit, self._compact_floor * context.REGROW):
             return
-        try:
-            shorter = context.compact(self.messages, _Counted(self), c.window)
-        except ModelError as e:
-            self.transcript.event("compaction_failed", error=str(e))
-            return
-        if shorter is None or context.size(shorter) >= context.size(self.messages):
+        cut = context.split_point(self.messages, int(c.window * context.KEEP_TAIL_SHARE / f))
+        shorter: list[Message] | None = context.mask(self.messages, cut)
+        assert shorter is not None
+        how = "results_left_out"
+        if context.size(shorter) > c.window * context.MASK_ENOUGH / f:
+            try:
+                shorter = context.compact(shorter, _Counted(self), int(c.window / f), cut)
+                how = "summary"
+            except ModelError as e:
+                self.transcript.event("compaction_failed", error=str(e))
+                shorter = None
+        if shorter is None or context.size(shorter) >= now:
+            self._compact_floor = now
             return
         self.messages = shorter
+        self._compact_floor = context.size(shorter)
         self.usage.compactions += 1
+        # What the model knew of the files may be gone with the old results: read again before changing.
+        self.ctx.seen.clear()
         self.transcript.compaction(shorter)
+        self.transcript.event("compacted", how=how, before=now, after=self._compact_floor)
 
     def _end_check(self, answer: str) -> list[str]:
         if self.parent is not None:
@@ -331,11 +373,12 @@ class Agent:
         tools = tuple(t for t in self.tools.values() if t.kind in PARALLEL_KINDS and t.kind != SPAWN)
         config = Config(mode=self.mode.name, max_turns=self.config.sub_turns, max_tokens=self.config.max_tokens,
                         window=self.config.window, model_retries=self.config.model_retries, parallel=self.config.parallel,
-                        report_dir=self.config.report_dir, options=dict(self.config.options))
+                        report_dir=self.config.report_dir, read_workspace=self.config.read_workspace, options=dict(self.config.options))
         child = Agent(self.model, self.ctx.workspace.root, config, _parent=self, _tools=tools, _name=f"sub-{n}")
         result = child.run(task)
         with self._lock:
             self.ctx.fetched |= child.ctx.fetched  # the pages were really fetched, so the parent may cite them
+            self.ctx.pages.update(child.ctx.pages)
             self.usage.tool_calls += child.usage.tool_calls
         if result.status != DONE:
             return f"[sub-agent {n} stopped early: {result.status}. What it had so far:]\n{result.answer or '(nothing)'}"

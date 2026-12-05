@@ -29,10 +29,12 @@ EXPLORE = """Mode: explore. You answer a question about the code in the workspac
 - Support every statement with a reference in the form path:line (for example src/app.py:42), with the path relative to the workspace. The harness checks that each reference exists.
 - For a broad question, use spawn to send separate parts to sub-agents; each returns a short summary."""
 
-RESEARCH = """Mode: research. You answer a question from sources and write a report. Files in the workspace can be read; the web can be searched and fetched.
+RESEARCH = """Mode: research. You answer a question from sources and write a report. The web can be searched and fetched. {files}
 - Plan the sub-questions first. Search, then fetch the pages that matter. A search result is not a source until it is fetched.
 - Prefer primary sources (the paper, the documentation, the code, the data) over pages that talk about them.
-- Write the report to {report} with the write tool. Every claim in it carries the URL of a page you fetched in this run, next to the claim. The harness checks that every URL in the report was fetched.
+- Write the report to {report} with the write tool. Every claim in it carries the URL of a page you fetched in this run, next to the claim.
+- For every source, the report has at least one quote line that shows where the claim comes from: > "a full sentence copied word for word from the fetched page" (URL)
+- The harness checks that every URL in the report was fetched and that every quote is really on its page. It cannot check that you read the quote correctly: that is your job.
 - Separate what the sources say from what you conclude. List what is still unknown.
 - Your final answer is a short summary of the report."""
 
@@ -99,16 +101,65 @@ def report_path(ctx: Context) -> Path:
     return Path(ctx.options["report_dir"]) / REPORT_NAME
 
 
+MIN_QUOTE = 25
+_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+_LINK_MARK = re.compile(r"<https?://[^>\s]*>")
+_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
+
+
+def fold(text: str) -> str:
+    """Text as it is compared for the quote check: no link marks, no markdown emphasis, one kind of
+    quotation mark and dash, lower case, single spaces."""
+    text = _LINK_MARK.sub(" ", text).translate(_FOLD).replace("*", "").replace("_", "")
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def quotes(report: str) -> list[tuple[str, str]]:
+    """(quote, url) for every quote line of the report: a line that starts with '>' and has a URL."""
+    out = []
+    for line in report.splitlines():
+        if not line.lstrip().startswith(">"):
+            continue
+        found = urls(line)
+        if not found:
+            continue
+        text = line.lstrip().lstrip(">")
+        text = re.sub(r"\[([^\]]*)\]\(\s*https?://[^)]*\)", " ", text)  # [label](url)
+        for u in found:
+            text = text.replace(u, " ")
+        text = fold(text).strip(" \"'()[]<>-:;,.")
+        out.append((text, found[0]))
+    return out
+
+
 def _research_check(ctx: Context, answer: str) -> list[str]:
     report = report_path(ctx)
     shown = ctx.workspace.show(report)
     if not report.is_file():
         return [f"There is no report at {shown}. Write it with the write tool."]
-    cited = list(dict.fromkeys(urls(report.read_text(encoding="utf-8", errors="replace"))))
+    text = _CODE.sub(" ", report.read_text(encoding="utf-8", errors="replace"))  # a URL inside code is not a citation
+    cited = list(dict.fromkeys(urls(text)))
     if not cited:
         return [f"The report at {shown} cites no URL. Every claim needs the URL of a page fetched in this run."]
-    missing = [u for u in cited if norm_url(u) not in ctx.fetched]
-    return [f"Cited in the report but never fetched in this run: {u} (fetch it and check the claim, or remove the claim)" for u in missing]
+    problems = [f"Cited in the report but never fetched in this run: {u} (fetch it and check the claim, or remove the claim)"
+                for u in cited if norm_url(u) not in ctx.fetched]
+    backed: set[str] = set()
+    for quote, url in quotes(text):
+        key = norm_url(url)
+        page = ctx.pages.get(key)
+        if page is None:
+            continue  # reported above as never fetched
+        if len(quote) < MIN_QUOTE:
+            problems.append(f'The quote "{quote}" for {url} is too short to check (under {MIN_QUOTE} characters). Quote a full sentence.')
+        elif quote not in fold(page):
+            problems.append(f'The quote "{quote[:200]}" is not on the page {url}. Copy the sentence exactly from the fetched text, or remove the claim.')
+        else:
+            backed.add(key)
+    for u in cited:
+        key = norm_url(u)
+        if key in ctx.fetched and key not in backed and not any(u in p for p in problems):
+            problems.append(f"{u} has no word-for-word quote in the report. Add a quote line for it: > \"sentence copied from the page\" ({u})")
+    return problems
 
 
 def _code_check(ctx: Context, answer: str) -> list[str]:
@@ -137,7 +188,11 @@ MODES: dict[str, Mode] = {
     "explore": Mode("explore", READ_TOOLS, lambda ctx: EXPLORE, _explore_check),
     "research": Mode(
         "research", (*READ_TOOLS, WEB_SEARCH_TOOL, FETCH_TOOL, WRITE_TOOL, EDIT_TOOL),
-        lambda ctx: RESEARCH.format(report=ctx.workspace.show(report_path(ctx))), _research_check,
+        lambda ctx: RESEARCH.format(
+            report=ctx.workspace.show(report_path(ctx)),
+            files="Files in the workspace can be read." if ctx.options.get("read_workspace")
+            else "You can read and write files in the report folder; you cannot read the other files of the workspace.",
+        ), _research_check,
     ),
     "code": Mode("code", (*READ_TOOLS, EDIT_TOOL, WRITE_TOOL, SHELL_TOOL), _code_prompt, _code_check),
 }
