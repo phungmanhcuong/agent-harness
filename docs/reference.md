@@ -13,6 +13,7 @@ A test (`tests/test_docs.py`) fails if a command-line option or a setting is mis
 | `harness resume RUN_DIR` | Continue a run that stopped or was interrupted. |
 | `harness watch RUN_DIR` | Follow a run from another terminal, from its start until it ends. |
 | `harness say RUN_DIR "text"` | Send a message to a running agent; it reads it before its next step. |
+| `harness lessons list` | See the lessons learned in a project, with their status and counts (`--dir` for the project). |
 | `harness web RUN_DIR` | Show any run on a web page on this computer, until you press Ctrl-C. |
 | `harness undo RUN_DIR` | Put back every file a code run changed, as it was before the run. |
 
@@ -27,6 +28,9 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 | `--allow-api-key` | off | Run although `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a `CLAUDE_CODE_USE_*` setting is set. Calls then do not go through your Claude Code login and may be billed. |
 | `--max-turns N` | 50 | Model calls of the main agent before the run stops. Each sub-agent has its own limit of 20. |
 | `--max-tokens N` | 3,000,000 | Tokens for the whole run, sub-agents and summaries included. |
+| `--no-lessons` | off | Neither use nor write lessons from earlier runs. |
+| `--lessons-read-only` | off | Use lessons from earlier runs, but write no new ones. |
+| `--use-unapproved-lessons` | off | Also use lessons built on outside text (command output, web pages) that nobody has approved yet. Less safe: such text can carry instructions meant to mislead the model. |
 | `--web` | off | Also show the run on a web page on this computer: the steps, the plan, approve or deny, send a message, pause, stop. The address, with its key, is printed when the run starts. |
 | `--quiet` | off | Do not show the steps while the agent works; show only the result. |
 | `--verbose` | off | Show the steps and the full result of every tool call. |
@@ -74,6 +78,16 @@ and after every step that could change files, so undo also covers changes made b
 | Option | Default | Meaning |
 |---|---|---|
 | `--force` | off | Also put back files that were changed after the run. Your later changes to those files are lost. |
+
+### Options of `lessons`
+
+`harness lessons ACTION [ID] [--dir DIR]`. The actions are `list`, `show ID`, `approve ID`, `retire ID` and `delete ID`.
+Lessons are kept outside the project, in `~/.local/share/agent-harness/lessons/` (or `$HARNESS_HOME/lessons/`).
+How they are written and used: [learning](learning.md).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--dir DIR` | current folder | The project whose lessons to show or change. |
 
 ### Options of `watch`
 
@@ -145,6 +159,8 @@ characters and the file's name.
 | `net` | `False` | As `--net` |
 | `unsafe_shell` | `False` | As `--unsafe-shell` |
 | `ask` | `False` | Code mode: ask a person before each edit, new file and command; the command line sets it when run in a terminal |
+| `lessons` | `"on"` | `"on"`: use and write lessons; `"read-only"`: use them only; `"off"`: neither |
+| `use_unapproved_lessons` | `False` | As `--use-unapproved-lessons` |
 | `interactive` | `False` | A person can answer now: the agent gets the `ask` tool. The command line sets it when run in a terminal |
 | `options` | `{}` | Extra settings for the tools, mainly for tests |
 

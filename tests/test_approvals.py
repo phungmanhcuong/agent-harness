@@ -132,7 +132,7 @@ def test_pause_waits_until_resume_and_takes_a_message(ws: Path) -> None:
             threading.Thread(target=later).start()
 
     model = FakeModel([calls(call("list")), "See src/app.py:4"])
-    a = Agent(model, ws, Config(), listeners=[listen])
+    a = Agent(model, ws, Config(lessons="off"), listeners=[listen])   # about pausing; the message would also become a lesson
     box.append(a)
     a.pause()
     assert a.run("q").status == DONE and "paused" in events and "resumed_by_person" in events

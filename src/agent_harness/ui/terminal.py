@@ -174,6 +174,16 @@ class TerminalView:
             self._say(label, "   (Type your answer and press Enter.)", "yellow")
         elif name == "answered":
             self._say(label, f"   → {short(str(row.get('answer', '')), 200)}", "dim")
+        elif name == "lessons_used" and not label:
+            items = " · ".join(f"{i} ({short(str(t), 70)})" for i, t in zip(row.get("ids") or [], row.get("texts") or [], strict=False))
+            self._say(label, f"📚 Using lessons from earlier runs: {items}", "cyan")
+        elif name == "lesson_learned":
+            need = " It needs your approval before it is used: harness lessons approve " + str(row.get("id")) if row.get("trust") == "outside" else ""
+            self._say(label, f"📚 Learned lesson {row.get('id')}: {short(str(row.get('text', '')), 200)}{need}", "cyan")
+        elif name == "lesson_skipped":
+            self._say(label, f"📚 No lesson written: {row.get('reason', '')}", "dim")
+        elif name == "lesson_refused":
+            self._say(label, f"📚 A proposed lesson was not kept: {row.get('reason', '')}", "dim")
         elif name == "paused":
             self._say(label, "⏸  Paused. Press Enter to continue, type a message and press Enter, or type /stop.", "yellow")
         elif name == "resumed_by_person":

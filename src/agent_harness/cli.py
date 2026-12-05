@@ -14,6 +14,7 @@ from typing import Any
 
 from .checkpoints import CheckpointError, describe, undo
 from .inbox import Inbox
+from .lessons import USABLE_WITHOUT_APPROVAL, store_for
 from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
@@ -82,6 +83,10 @@ def parser() -> argparse.ArgumentParser:
                                        "code": "change code in a folder, inside a sandbox"}[mode])
         m.add_argument("task")
         m.add_argument("--dir", default=".", help="the workspace folder (default: the current folder)")
+        m.add_argument("--no-lessons", action="store_true", help="do not use or write lessons from earlier runs")
+        m.add_argument("--lessons-read-only", action="store_true", help="use lessons from earlier runs, but write no new ones")
+        m.add_argument("--use-unapproved-lessons", action="store_true",
+                       help="also use lessons built on outside text (command output, web pages) that nobody approved yet")
         m.add_argument("--web", action="store_true", help="also show the run on a web page on this computer, where you can approve and send messages")
         _common(m)
         if mode == "research":
@@ -100,6 +105,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("run_dir")
     s.add_argument("text", nargs="?", default="", help="the message")
     s.add_argument("--stop", action="store_true", help="ask the run to stop after the step in progress")
+    ls = sub.add_parser("lessons", help="see and manage the lessons learned in a project")
+    ls.add_argument("action", choices=("list", "show", "approve", "retire", "delete"))
+    ls.add_argument("lesson", nargs="?", default="", help="the lesson id, such as L3 (not for list)")
+    ls.add_argument("--dir", default=".", help="the project (default: the current folder)")
     wb = sub.add_parser("web", help="show a run on a web page on this computer, until you press Ctrl-C")
     wb.add_argument("run_dir")
     u = sub.add_parser("undo", help="put back every file a code run changed, as it was before the run")
@@ -174,6 +183,34 @@ def talking(agent: Agent, view: TerminalView, someone_there: bool) -> Iterator[N
         signal.signal(signal.SIGINT, old)
 
 
+def lessons_command(action: str, lid: str, folder: Path) -> int:
+    store = store_for(folder)
+    if action == "list":
+        rows = store.all()
+        if not rows:
+            print(f"No lessons yet for {store.workspace}.")
+            return 0
+        for x in rows:
+            needs = " (needs approval)" if x["status"] == "new" and x.get("trust") not in USABLE_WITHOUT_APPROVAL else ""
+            print(f"{x['id']}  {x['status']}{needs}  {x['mode']}  shown {x.get('shown', 0)}, done {x.get('done', 0)}, failed {x.get('failed', 0)}")
+            print(f"      {x['text']}")
+        print(f"\nStored in {store.path} (outside the project).")
+        return 0
+    lesson = store.get(lid)
+    if lesson is None:
+        print(f"harness: no lesson {lid!r} in this project", file=sys.stderr)
+        return 2
+    if action == "show":
+        print(json.dumps(lesson, indent=2, ensure_ascii=False))
+    elif action == "delete":
+        store.delete(lid)
+        print(f"{lid} deleted.")
+    else:
+        store.set_status(lid, {"approve": "approved", "retire": "retired"}[action])
+        print(f"{lid} is now {store.get(lid)['status']}.")  # type: ignore[index]
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     if a.command == "say":
@@ -189,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.stop:
             box.post({"type": "stop"})
         return 0
+    if a.command == "lessons":
+        return lessons_command(a.action, a.lesson, Path(a.dir))
     if a.command == "web":
         if not (Path(a.run_dir) / "transcript.jsonl").exists():
             print(f"harness: no run record in {a.run_dir}", file=sys.stderr)
@@ -254,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
             go = agent.resume_run
         else:
             config = Config(mode=a.command, interactive=someone_there, **changes)
+            config.lessons = "off" if a.no_lessons else "read-only" if a.lessons_read_only else "on"
+            config.use_unapproved_lessons = a.use_unapproved_lessons
             if a.command == "research":
                 config.read_workspace = a.read_workspace
                 if a.out:

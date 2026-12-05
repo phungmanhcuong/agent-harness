@@ -12,6 +12,12 @@ from agent_harness.tools import Context
 from agent_harness.workspace import Workspace
 
 
+@pytest.fixture(autouse=True)
+def _lessons_in_a_temporary_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lessons are kept outside the project, in HARNESS_HOME; tests must never touch the real one."""
+    monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "harness-home"))
+
+
 @pytest.fixture
 def ws(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
