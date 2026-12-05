@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -63,6 +64,7 @@ class TerminalView:
         self.level = level
         self.show_end = show_end   # off when the caller prints its own summary at the end
         self.hint = ""             # shown once, under the task line (how to talk to the agent)
+        self.sink: Callable[[str, str], None] | None = None   # if set, lines go here (the web page) instead of `out`
         if color is None:
             isatty = getattr(out, "isatty", None)
             color = bool(isatty and isatty()) and not os.environ.get("NO_COLOR")
@@ -80,8 +82,12 @@ class TerminalView:
         prefix = f"  [{label}] " if label else ""
         for i, line in enumerate(text.splitlines() or [""]):
             line = prefix + line if i == 0 else " " * len(prefix) + line
+            if self.sink is not None:
+                self.sink(line, style)
+                continue
             self.out.write((self._paint(line, style) if style else line) + "\n")
-        self.out.flush()
+        if self.sink is None:
+            self.out.flush()
 
     def __call__(self, label: str, row: dict[str, Any]) -> None:
         if self.level == "quiet":
@@ -191,7 +197,8 @@ class TerminalView:
             self._say("", f"⛔ Not done: {status} ({figures})", "red")
 
 
-def follow(run_dir: Path, view: TerminalView, poll: float = 0.2, timeout: float | None = None) -> None:
+def follow(run_dir: Path, view: Callable[[str, dict[str, Any]], None], poll: float = 0.2, timeout: float | None = None,
+           stop: Callable[[], bool] | None = None) -> None:
     """Show a run's record as it is written, from the start, until the main agent's record has an end line.
     New sub-agent records are picked up as they appear."""
     run_dir = Path(run_dir)
@@ -227,5 +234,7 @@ def follow(run_dir: Path, view: TerminalView, poll: float = 0.2, timeout: float 
         if finished:
             return
         if timeout is not None and time.monotonic() - started > timeout:
+            return
+        if stop is not None and stop():
             return
         time.sleep(poll)

@@ -196,6 +196,8 @@ class Agent:
                 self._stop_requested.set()
             elif kind == "resume":
                 self._resume_requested.set()
+            elif kind == "pause":
+                self._pause_requested.set()
             elif kind == "answer" and isinstance(e.get("id"), str):
                 self._answers.setdefault(e["id"], e)   # the first answer to a question counts
         if entries:   # where reading got to, so a resumed run does not read the same entries again

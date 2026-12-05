@@ -21,6 +21,7 @@ from .modes import MODES, looks_like_test
 from .transcript import Listener
 from .ui.input import TerminalInput, start_reader
 from .ui.terminal import TerminalView, follow
+from .ui.web import WebPage
 
 
 def fake_from_file(path: str) -> FakeModel:
@@ -81,6 +82,7 @@ def parser() -> argparse.ArgumentParser:
                                        "code": "change code in a folder, inside a sandbox"}[mode])
         m.add_argument("task")
         m.add_argument("--dir", default=".", help="the workspace folder (default: the current folder)")
+        m.add_argument("--web", action="store_true", help="also show the run on a web page on this computer, where you can approve and send messages")
         _common(m)
         if mode == "research":
             m.add_argument("--out", default="", help="folder that gets the report file report.md (default: <dir>/reports/<run>)")
@@ -98,6 +100,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("run_dir")
     s.add_argument("text", nargs="?", default="", help="the message")
     s.add_argument("--stop", action="store_true", help="ask the run to stop after the step in progress")
+    wb = sub.add_parser("web", help="show a run on a web page on this computer, until you press Ctrl-C")
+    wb.add_argument("run_dir")
     u = sub.add_parser("undo", help="put back every file a code run changed, as it was before the run")
     u.add_argument("run_dir")
     u.add_argument("--force", action="store_true", help="also put back files that were changed after the run (those later changes are lost)")
@@ -185,6 +189,22 @@ def main(argv: list[str] | None = None) -> int:
         if a.stop:
             box.post({"type": "stop"})
         return 0
+    if a.command == "web":
+        if not (Path(a.run_dir) / "transcript.jsonl").exists():
+            print(f"harness: no run record in {a.run_dir}", file=sys.stderr)
+            return 2
+        page = WebPage(Path(a.run_dir))
+        page.start()
+        print(f"Open this address in your browser (it works only on this computer): {page.address}", flush=True)
+        print("Press Ctrl-C to close the page. The run itself is not affected.", file=sys.stderr, flush=True)
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            page.stop()
+        return 0
     if a.command == "undo":
         try:
             print(undo(Path(a.run_dir), force=a.force))
@@ -206,7 +226,8 @@ def main(argv: list[str] | None = None) -> int:
     # The steps go to standard error, so standard output holds only the answer (for scripts and pipes).
     view = TerminalView(sys.stderr, level=level, show_end=False)
     listeners: list[Listener] = [view]
-    someone_there = sys.stdin.isatty()   # someone can answer questions typed in this terminal
+    at_terminal = sys.stdin.isatty()    # someone can answer questions typed in this terminal
+    someone_there = at_terminal or bool(getattr(a, "web", False))   # ... or on the web page
     try:
         model = make_model(a.model, a.allow_api_key)
         changes = {k: v for k, v in (("max_turns", a.max_turns), ("max_tokens", a.max_tokens)) if v is not None}
@@ -243,8 +264,18 @@ def main(argv: list[str] | None = None) -> int:
             agent = Agent(model, a.dir, config, listeners=listeners)
             task = a.task
             go = lambda: agent.run(task)  # noqa: E731
-        with talking(agent, view, someone_there):
-            result = go()
+        live: WebPage | None = None
+        if getattr(a, "web", False):
+            live = WebPage(agent.run_dir)
+            live.start()
+            print(f"Watch and guide this run in your browser (on this computer only): {live.address}", file=sys.stderr, flush=True)
+        try:
+            with talking(agent, view, at_terminal):
+                result = go()
+        finally:
+            if live is not None:
+                time.sleep(1.5)    # let the page receive the end of the run
+                live.stop()
     except (ValueError, ModelError, OSError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 2

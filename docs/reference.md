@@ -13,6 +13,7 @@ A test (`tests/test_docs.py`) fails if a command-line option or a setting is mis
 | `harness resume RUN_DIR` | Continue a run that stopped or was interrupted. |
 | `harness watch RUN_DIR` | Follow a run from another terminal, from its start until it ends. |
 | `harness say RUN_DIR "text"` | Send a message to a running agent; it reads it before its next step. |
+| `harness web RUN_DIR` | Show any run on a web page on this computer, until you press Ctrl-C. |
 | `harness undo RUN_DIR` | Put back every file a code run changed, as it was before the run. |
 
 Run them as `uv run harness ...` from the repository, or as `harness ...` once the package is installed.
@@ -26,6 +27,7 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 | `--allow-api-key` | off | Run although `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a `CLAUDE_CODE_USE_*` setting is set. Calls then do not go through your Claude Code login and may be billed. |
 | `--max-turns N` | 50 | Model calls of the main agent before the run stops. Each sub-agent has its own limit of 20. |
 | `--max-tokens N` | 3,000,000 | Tokens for the whole run, sub-agents and summaries included. |
+| `--web` | off | Also show the run on a web page on this computer: the steps, the plan, approve or deny, send a message, pause, stop. The address, with its key, is printed when the run starts. |
 | `--quiet` | off | Do not show the steps while the agent works; show only the result. |
 | `--verbose` | off | Show the steps and the full result of every tool call. |
 

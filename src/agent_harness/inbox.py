@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-KINDS = frozenset({"message", "stop", "answer", "resume"})
+KINDS = frozenset({"message", "stop", "answer", "resume", "pause"})
 
 
 class Inbox:

@@ -1,0 +1,305 @@
+"""The optional web page: watch and guide a run in a browser, on this computer only.
+
+Safety rules (from the design review, each tested in tests/test_web_page.py):
+- It listens on 127.0.0.1 only, on a random port.
+- The key is in the part of the address after "#", which the browser never sends to any server, and the page sends
+  it in a header on every request. No cookie: cookies are shared by every port of 127.0.0.1.
+- Every request must name exactly 127.0.0.1:PORT as its Host (against DNS rebinding). Every action must also come
+  from this page (Origin), as JSON, with the key.
+- No cross-site access headers. A strict Content-Security-Policy. Agent text is always shown as text, with
+  invisible characters written out.
+- It stops when asked; open event streams end.
+"""
+
+from __future__ import annotations
+
+import hmac
+import io
+import json
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from ..inbox import Inbox
+from .input import visible
+from .terminal import TerminalView, follow
+
+MAX_BODY = 64_000
+MAX_STREAMS = 8
+ANSWERS = ("yes", "no", "all", "same")
+STATE_FIELDS = ("type", "name", "status", "id", "kind", "shown", "items", "question", "answer", "reason", "task", "mode")
+
+
+def _clean(value: Any) -> Any:
+    if isinstance(value, str):
+        return visible(value)
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    return value
+
+
+def event_for(label: str, row: dict[str, Any], view: TerminalView, lines: list[tuple[str, str]]) -> dict[str, Any]:
+    """What the page gets for one line of the run record: the lines the terminal would show, and a little state."""
+    lines.clear()
+    view(label, row)
+    state = {k: row[k] for k in STATE_FIELDS if k in row}
+    state["label"] = label
+    return {"lines": [[visible(text), style] for text, style in lines], "row": _clean(state)}
+
+
+class WebPage:
+    def __init__(self, run_dir: Path) -> None:
+        self.run_dir = Path(run_dir)
+        self.key = secrets.token_urlsafe(32)
+        self.inbox = Inbox(self.run_dir / "inbox.jsonl")
+        self.closing = threading.Event()
+        self.streams = 0
+        self._lock = threading.Lock()
+        page = self
+
+        class Handler(_Handler):
+            web = page
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = int(self.server.server_address[1])
+        self.address = f"http://127.0.0.1:{self.port}/#key={self.key}"
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.2}, name="harness-web", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.closing.set()   # event streams see this and end
+        self.server.shutdown()
+        self.server.server_close()
+        if self._thread is not None:
+            self._thread.join(5)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    web: WebPage
+    timeout = 30                      # seconds to send a request; a slow sender cannot hold a thread for ever
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    # -- checks -----------------------------------------------------------------------------------
+
+    def _host_ok(self) -> bool:
+        hosts = self.headers.get_all("Host") or []
+        return len(hosts) == 1 and hosts[0] == f"127.0.0.1:{self.web.port}"
+
+    def _key_ok(self) -> bool:
+        return hmac.compare_digest(self.headers.get("X-Harness-Key", ""), self.web.key)
+
+    def _same_origin_ok(self) -> bool:
+        site = self.headers.get("Sec-Fetch-Site")
+        return site in (None, "same-origin")
+
+    # -- answers ----------------------------------------------------------------------------------
+
+    def _send(self, status: int, body: bytes = b"", content_type: str = "text/plain; charset=utf-8", csp: str = "") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", csp or "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+        self.close_connection = True
+
+    def do_GET(self) -> None:
+        if not self._host_ok():
+            return self._send(403, b"wrong host")
+        if self.path == "/":
+            nonce = secrets.token_urlsafe(16)
+            csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
+                   "img-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            return self._send(200, PAGE.replace("{NONCE}", nonce).encode(), "text/html; charset=utf-8", csp)
+        if self.path == "/events":
+            if not (self._key_ok() and self._same_origin_ok()):
+                return self._send(403, b"no key")
+            return self._events()
+        return self._send(403 if "key=" in self.path else 404, b"not here")
+
+    def _events(self) -> None:
+        with self.web._lock:
+            if self.web.streams >= MAX_STREAMS:
+                return self._send(503, b"too many open pages")
+            self.web.streams += 1
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            lines: list[tuple[str, str]] = []
+            view = TerminalView(io.StringIO(), color=False)   # its lines go to `sink`, never to this
+            view.sink = lambda text, style: lines.append((text, style))
+            broken = threading.Event()
+
+            def send(label: str, row: dict[str, Any]) -> None:
+                if broken.is_set():
+                    return
+                try:
+                    data = json.dumps(event_for(label, row, view, lines), ensure_ascii=False) + "\n"
+                    self.wfile.write(data.encode("utf-8"))
+                    self.wfile.flush()
+                except OSError:
+                    broken.set()
+
+            follow(self.web.run_dir, send, poll=0.2, stop=lambda: self.web.closing.is_set() or broken.is_set())
+        finally:
+            with self.web._lock:
+                self.web.streams -= 1
+
+    def do_POST(self) -> None:
+        if not self._host_ok():
+            return self._send(403, b"wrong host")
+        if not (self._key_ok() and self.headers.get("Origin") == f"http://127.0.0.1:{self.web.port}" and self._same_origin_ok()):
+            return self._send(403, b"not allowed")
+        if not str(self.headers.get("Content-Type", "")).startswith("application/json"):
+            return self._send(415, b"send JSON")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._send(400, b"bad length")
+        if size > MAX_BODY:
+            return self._send(413, b"too large")
+        try:
+            body = json.loads(self.rfile.read(size).decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            return self._send(400, b"not JSON")
+        if not isinstance(body, dict):
+            return self._send(400, b"not an object")
+        entry = self._entry(self.path, body)
+        if entry is None:
+            return self._send(404 if self.path not in ("/message", "/answer") else 400, b"no such action")
+        self.web.inbox.post(entry)
+        return self._send(204)
+
+    def _entry(self, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        if path == "/message":
+            text = body.get("text")
+            return {"type": "message", "text": text.strip()[:4000]} if isinstance(text, str) and text.strip() else None
+        if path == "/answer":
+            qid, answer, reason = body.get("id"), body.get("answer"), body.get("reason", "")
+            if not (isinstance(qid, str) and isinstance(answer, str) and isinstance(reason, str)):
+                return None
+            if qid.startswith("q") and answer.strip():          # an answer to the agent's question: any text
+                return {"type": "answer", "id": qid, "answer": answer.strip()[:2000]}
+            if answer in ANSWERS:                                 # an answer to an approval question
+                return {"type": "answer", "id": qid, "answer": answer, "reason": reason.strip()[:500]}
+            return None
+        if path in ("/stop", "/pause", "/resume"):
+            return {"type": path[1:]}
+        return None
+
+    def do_OPTIONS(self) -> None:
+        self._send(405, b"no")
+
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS
+
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-harness run</title>
+<style nonce="{NONCE}">
+:root{--bg:#ffffff;--fg:#1f2328;--dim:#59636e;--line:#d1d9e0;--card:#f6f8fa;--blue:#0969da;--green:#1a7f37;--red:#cf222e;--yellow:#9a6700}
+@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--dim:#9198a1;--line:#3d444d;--card:#151b23;--blue:#4493f8;--green:#3fb950;--red:#f85149;--yellow:#d29922}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 -apple-system,Segoe UI,Helvetica,Arial,sans-serif}
+header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+h1{font-size:17px;margin:0}#task{color:var(--dim);flex:1;min-width:200px}
+.pill{border-radius:999px;padding:2px 10px;font-size:13px;border:1px solid var(--line)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16px;max-width:1200px;margin:0 auto}
+@media (max-width:800px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+.card h2{font-size:14px;margin:0 0 8px}
+#steps{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word}
+.green{color:var(--green)}.red{color:var(--red)}.yellow{color:var(--yellow)}.dim{color:var(--dim)}.cyan{color:var(--blue)}.bold{font-weight:600}
+pre{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer;margin:4px 6px 0 0}
+button.yes{border-color:var(--green);color:var(--green)}button.no{border-color:var(--red);color:var(--red)}
+input,textarea{font:inherit;width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+#approval,#question{border-color:var(--yellow)}.hidden{display:none}footer{color:var(--dim);font-size:12px;padding:0 16px 24px;text-align:center}
+</style></head><body>
+<header><h1>agent-harness</h1><span id="task">Connecting…</span><span id="status" class="pill">connecting</span></header>
+<main><section>
+<div id="approval" class="card hidden"><h2 id="approval-title"></h2><pre id="approval-shown"></pre>
+<input id="reason" placeholder="Reason for no (optional, goes to the agent)">
+<div><button id="yes" class="yes">Yes</button><button id="no" class="no">No</button><button id="always"></button></div></div>
+<div id="question" class="card hidden"><h2>The agent asks</h2><p id="question-text"></p><input id="answer" placeholder="Your answer"><button id="send-answer">Answer</button></div>
+<div class="card"><h2>Steps</h2><div id="steps"></div></div></section>
+<aside><div class="card"><h2>Plan</h2><div id="plan" class="dim">No plan yet.</div></div>
+<div class="card"><h2>Talk to the agent</h2><textarea id="message" rows="3" placeholder="It reads this before its next step"></textarea>
+<button id="send">Send</button><button id="pause">Pause</button><button id="resume" class="hidden">Continue</button><button id="stop" class="no">Stop</button></div></aside></main>
+<footer>This page works only on this computer. Closing it does not stop the run.</footer>
+<script nonce="{NONCE}">
+"use strict";
+const key = new URLSearchParams(location.hash.slice(1)).get("key");
+history.replaceState(null, "", location.pathname);   // the key does not stay in the address bar or the history
+const $ = (id) => document.getElementById(id);
+let openApproval = null, openQuestion = null;
+function text(el, value) { el.textContent = value; }
+function line(t, style) { const d = document.createElement("div"); d.textContent = t; if (style) d.className = style; $("steps").appendChild(d); }
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Harness-Key": key}, body: JSON.stringify(body || {})});
+  if (!r.ok) line("Could not send (" + r.status + ").", "red");
+}
+function setStatus(s) { text($("status"), s); }
+function handle(ev) {
+  for (const [t, style] of ev.lines) line(t, style);
+  const row = ev.row;
+  if (row.type === "start" && !row.label) { text($("task"), row.task + "  (" + row.mode + " mode)"); setStatus("working"); }
+  if (row.name === "plan") {
+    const marks = {done: "✓", doing: "▶", todo: "○"}; const box = $("plan"); box.textContent = ""; box.className = "";
+    for (const item of row.items) { const d = document.createElement("div"); d.textContent = (marks[item.status] || "○") + " " + item.text; box.appendChild(d); }
+  }
+  if (row.name === "approval_needed") {
+    openApproval = row; $("approval").classList.remove("hidden"); text($("approval-shown"), row.shown);
+    text($("approval-title"), {edit: "The agent wants to make this edit", write: "The agent wants to write this file", command: "The agent wants to run this command"}[row.kind] || "The agent wants to act");
+    text($("always"), row.kind === "command" ? "Yes, and don't ask again for this command" : "Yes to all edits in this run");
+  }
+  if (row.name === "approval" && openApproval && row.id === openApproval.id) { openApproval = null; $("approval").classList.add("hidden"); }
+  if (row.name === "question") { openQuestion = row; $("question").classList.remove("hidden"); text($("question-text"), row.question); }
+  if (row.name === "answered" && openQuestion && row.id === openQuestion.id) { openQuestion = null; $("question").classList.add("hidden"); }
+  if (row.name === "paused") { setStatus("paused"); $("pause").classList.add("hidden"); $("resume").classList.remove("hidden"); }
+  if (row.name === "resumed_by_person") { setStatus("working"); $("resume").classList.add("hidden"); $("pause").classList.remove("hidden"); }
+  if (row.type === "end" && !row.label) { setStatus(row.status === "done" ? "done" : "not done: " + row.status); }
+  window.scrollTo(0, document.body.scrollHeight);
+}
+async function listen() {
+  if (!key) { text($("task"), "Open the address printed in the terminal: it includes the key."); setStatus("no key"); return; }
+  const r = await fetch("/events", {headers: {"X-Harness-Key": key}});
+  if (!r.ok) { setStatus("refused (" + r.status + ")"); return; }
+  const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+  for (;;) {
+    const {value, done} = await reader.read(); if (done) break;
+    buf += dec.decode(value, {stream: true}); let i;
+    while ((i = buf.indexOf("\\n")) >= 0) { const one = buf.slice(0, i); buf = buf.slice(i + 1); if (one) handle(JSON.parse(one)); }
+  }
+}
+$("yes").onclick = () => openApproval && post("/answer", {id: openApproval.id, answer: "yes"});
+$("no").onclick = () => openApproval && post("/answer", {id: openApproval.id, answer: "no", reason: $("reason").value});
+$("always").onclick = () => openApproval && post("/answer", {id: openApproval.id, answer: openApproval.kind === "command" ? "same" : "all"});
+$("send-answer").onclick = () => { if (openQuestion && $("answer").value.trim()) { post("/answer", {id: openQuestion.id, answer: $("answer").value}); $("answer").value = ""; } };
+$("send").onclick = () => { const m = $("message").value.trim(); if (m) { post("/message", {text: m}); $("message").value = ""; } };
+$("pause").onclick = () => post("/pause"); $("resume").onclick = () => post("/resume"); $("stop").onclick = () => post("/stop");
+listen();
+</script></body></html>
+"""
