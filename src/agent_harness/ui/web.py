@@ -18,7 +18,6 @@ import io
 import json
 import secrets
 import select
-import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -118,6 +117,7 @@ class WebPage:
 class _Handler(BaseHTTPRequestHandler):
     web: WebPage
     timeout = 30   # seconds for each read; a slow sender can still hold a thread, but at most MAX_CONNECTIONS of them
+    default_request_version = "HTTP/1.1"   # also for a broken request line: every reply has a status line and headers
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
@@ -207,9 +207,14 @@ class _Handler(BaseHTTPRequestHandler):
                     return False
                 checked[0] = now
                 try:
-                    readable, _, _ = select.select([sock], [], [], 0)
-                    return bool(readable) and sock.recv(1, socket.MSG_PEEK) == b""
-                except OSError:
+                    poller = select.poll()   # poll, not select: select fails once the program has 1024 files open
+                    poller.register(sock, select.POLLIN | select.POLLHUP | select.POLLERR)
+                    if not poller.poll(0):
+                        return False
+                    # The page sends nothing after its request on this stream: any data, or the end, means it is gone.
+                    sock.recv(4096)
+                    return True
+                except (OSError, ValueError):
                     return True
 
             follow(self.web.run_dir, send, poll=0.2, stop=lambda: self.web.closing.is_set() or broken.is_set() or gone())
@@ -274,7 +279,7 @@ class _Handler(BaseHTTPRequestHandler):
         """Every error goes out with the same checks and headers as any other answer (not Python's own error page)."""
         if getattr(self, "headers", None) is not None and not self._host_ok():
             return self._send(403, b"wrong host")
-        return self._send(code, (message or "error").encode("utf-8", "replace")[:200])
+        return self._send(code, {400: b"bad request", 404: b"not here", 405: b"no", 501: b"no"}.get(code, b"error"))   # never echoes the request
 
 
 PAGE = """<!doctype html>
