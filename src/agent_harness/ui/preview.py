@@ -10,23 +10,34 @@ from ..workspace import Denied
 from .input import visible
 
 MAX_LINES = 60
+MAX_BYTES = 1_000_000   # a bigger file is not read or compared for the preview: it would take too long
 
 
 def _lines(text: str) -> list[str]:
-    """Lines split at newlines only: a carriage return stays in its line (and is shown), and a missing last newline
-    shows as a change. splitlines() would also split at form feeds and Unicode line separators and drop them."""
+    """Lines split at newlines only: a carriage return stays in its line (and is shown). splitlines() would also split
+    at form feeds and Unicode line separators and drop them. A last newline is not a line of its own."""
     parts = text.split("\n")
     if parts[-1] == "":
         parts.pop()
-    else:
-        parts[-1] += "  [no newline at end of file]"
     return parts
+
+
+def _ending(old: str, new: str) -> str:
+    """A note when only the end of the file changes: it is written on a line of its own, never mixed into the text."""
+    if bool(old) and old.endswith("\n") and not new.endswith("\n"):
+        return "\\ after this change the file does not end with a newline"
+    if new and new.endswith("\n") and old and not old.endswith("\n"):
+        return "\\ after this change the file ends with a newline"
+    return ""
 
 
 def _diff(old: str, new: str, path: str) -> str:
     lines = list(difflib.unified_diff(_lines(old), _lines(new), f"{path} (now)", f"{path} (after)", lineterm="", n=2))
     if len(lines) > MAX_LINES:
         lines = [*lines[:MAX_LINES], f"[... {len(lines) - MAX_LINES} more lines of the diff]"]
+    note = _ending(old, new)
+    if note:
+        lines.append(note)
     return "\n".join(lines) or "(no change)"
 
 
@@ -38,21 +49,31 @@ def preview(ctx: Context, kind: str, args: dict[str, Any]) -> str:
         sandbox = "OFF (--unsafe-shell)" if ctx.options.get("unsafe_shell") else "on"
         return visible(f"{command}\nnetwork: {net} · sandbox: {sandbox}")
     path = str(args.get("path", ""))
+    content = str(args.get("content", ""))
     try:
         full = ctx.workspace.writable(path)
-        # Read as the edit tool reads: bytes, no newline translation (read_text would turn \r\n into \n).
-        old = full.read_bytes().decode("utf-8", errors="replace") if full.is_file() else None
-    except (Denied, OSError):
-        old = None
+    except Denied as e:
+        return visible(f"{kind} {path}: not allowed ({e})")
+    old: str | None = None
+    if full.exists():
+        try:
+            size = full.stat().st_size
+            if size > MAX_BYTES or len(content) > MAX_BYTES:
+                return visible(f"{kind} {path}: the file is {max(size, len(content)) / 1e6:.1f} MB, too large to show the change here")
+            # Read as the edit tool reads: bytes, no newline translation (read_text would turn \r\n into \n).
+            old = full.read_bytes().decode("utf-8", errors="replace")
+        except OSError as e:
+            return visible(f"{kind} {path}: the file exists but cannot be read ({e.strerror or e}), so the change cannot be shown")
     if kind == "edit":
         if old is None:
-            return visible(f"edit {path} (the file cannot be read, so the change cannot be shown)")
+            return visible(f"edit {path} (the file does not exist, so there is nothing to change)")
         a, b = str(args.get("old", "")), str(args.get("new", ""))
         new = old.replace(a, b) if args.get("replace_all") else old.replace(a, b, 1)
         return visible(_diff(old, new, path))
-    content = str(args.get("content", ""))
     if old is not None:
         return visible(_diff(old, content, path))
+    if len(content) > MAX_BYTES:
+        return visible(f"new file {path}: {len(content) / 1e6:.1f} MB, too large to show here")
     lines = _lines(content)
     head = "\n".join("+" + line for line in lines[:MAX_LINES])
     more = f"\n[... {len(lines) - MAX_LINES} more lines]" if len(lines) > MAX_LINES else ""

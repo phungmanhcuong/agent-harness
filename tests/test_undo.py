@@ -168,7 +168,7 @@ def test_the_approval_diff_shows_line_ending_changes_and_hidden_characters(ws: P
     ctx = Agent(FakeModel([]), ws, Config(mode="code")).ctx
     shown = preview(ctx, "write", {"path": "run.sh", "content": "echo hi\r\n"})
     assert "(no change)" not in shown and "⟨U+000D⟩" in shown
-    assert "no newline at end of file" in preview(ctx, "write", {"path": "run.sh", "content": "echo hi"})
+    assert "does not end with a newline" in preview(ctx, "write", {"path": "run.sh", "content": "echo hi"})
     assert "⟨U+2028⟩" in preview(ctx, "write", {"path": "new.js", "content": "// ok evil()\n"})
 
 
@@ -277,3 +277,81 @@ def test_a_new_run_starts_from_the_last_runs_index(ws: Path) -> None:
     run_code(ws, [calls(call("write", path="one.txt", content="1\n")), "Wrote it"])
     cp = Checkpoints(ws, ws / ".harness" / "runs" / "r9")
     assert cp.snapshot("start") and cp.seeded
+
+
+# -- review round 5 -------------------------------------------------------------------------------------
+
+
+def test_undo_protects_an_empty_folder_made_later_under_a_deleted_files_name(ws: Path) -> None:
+    (ws / "pkg").write_text("old\n")
+    a = run_code(ws, [calls(call("shell", command="rm pkg")), "Removed pkg"])
+    (ws / "pkg" / "wip").mkdir(parents=True)                        # git does not track empty folders
+    with pytest.raises(ValueError, match="pkg/wip"):
+        undo(a.run_dir)
+    assert (ws / "pkg" / "wip").is_dir()
+
+
+def test_undo_does_not_walk_a_link_the_run_made(ws: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private-name.txt").write_text("x")
+    (ws / "foo").write_text("old\n")
+    a = run_code(ws, [calls(call("shell", command=f"rm foo && ln -s {outside} foo")), "Linked foo"])
+    report = undo(a.run_dir)
+    assert (ws / "foo").read_text() == "old\n" and "private-name" not in report
+
+
+def test_undo_restores_a_folder_the_run_replaced_by_a_link(ws: Path, tmp_path: Path) -> None:
+    (ws / "dir").mkdir()
+    (ws / "dir" / "a.txt").write_text("keep\n")
+    a = run_code(ws, [calls(call("shell", command=f"rm -r dir && ln -s {tmp_path} dir")), "Linked dir"])
+    undo(a.run_dir)
+    assert not (ws / "dir").is_symlink() and (ws / "dir" / "a.txt").read_text() == "keep\n"
+
+
+def test_undo_restores_exact_bytes_whatever_the_projects_gitattributes_say(ws: Path) -> None:
+    (ws / ".gitattributes").write_text("* text=auto\n")
+    (ws / "win.txt").write_bytes(b"one\r\ntwo\r\n")
+    a = run_code(ws, [calls(call("shell", command="printf 'changed\\n' > win.txt")), "Changed win.txt"])
+    undo(a.run_dir)
+    assert (ws / "win.txt").read_bytes() == b"one\r\ntwo\r\n"
+
+
+def test_a_damaged_shared_index_does_not_break_later_runs(ws: Path) -> None:
+    run_code(ws, [calls(call("write", path="one.txt", content="1\n")), "Wrote it"])
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r9")
+    cp.seed.write_bytes(b"not an index")
+    assert cp.snapshot("start") is not None
+
+
+def test_an_empty_repository_inside_the_project_does_not_stop_snapshots(ws: Path) -> None:
+    _git("init", "-q", str(ws / "scratch"), cwd=ws)
+    (ws / "scratch" / "notes.txt").write_text("x\n")
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r1")
+    assert cp.snapshot("start") is not None and cp.left_out == ["scratch"]
+
+
+def test_the_preview_of_a_huge_file_does_not_read_it_all(ws: Path) -> None:
+    from agent_harness.ui.preview import preview
+    (ws / "big.txt").write_text("x" * 2_000_000)
+    ctx = Agent(FakeModel([]), ws, Config(mode="code")).ctx
+    assert "too large" in preview(ctx, "edit", {"path": "big.txt", "old": "x", "new": "y"})
+
+
+def test_the_preview_of_an_unreadable_file_says_so(ws: Path) -> None:
+    from agent_harness.ui.preview import preview
+    f = ws / "cfg.txt"
+    f.write_text("secret\n")
+    f.chmod(0o200)
+    try:
+        shown = preview(Agent(FakeModel([]), ws, Config(mode="code")).ctx, "write", {"path": "cfg.txt", "content": "x\n"})
+    finally:
+        f.chmod(0o600)
+    assert "new file" not in shown and "cannot be read" in shown
+
+
+def test_the_newline_note_cannot_be_confused_with_text(ws: Path) -> None:
+    from agent_harness.ui.preview import preview
+    (ws / "a.txt").write_text("a  [no newline at end of file]\n")
+    shown = preview(Agent(FakeModel([]), ws, Config(mode="code")).ctx, "write", {"path": "a.txt", "content": "a"})
+    assert "(no change)" not in shown
