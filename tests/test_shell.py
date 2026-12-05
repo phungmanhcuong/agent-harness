@@ -120,6 +120,7 @@ def test_linux_sandbox_has_its_own_session_and_process_list(monkeypatch: pytest.
 
 @pytest.mark.skipif(sandbox_kind() != "bwrap", reason="Linux only")
 def test_linux_sandbox_cannot_see_the_harness_process(ctx: Context, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PROBE_FOR_TEST", "visible-in-parent")
+    # A name that is not passed on to the command: it can only be seen by reading the harness's own process.
+    monkeypatch.setenv("PROBE_TOKEN", "visible-in-parent")
     _, out = run_command(ctx, "cat /proc/*/environ 2>/dev/null | tr '\\0' '\\n' | grep -c visible-in-parent; ls /proc | grep -c '^[0-9]'")
     assert out.splitlines()[0] == "0", out
