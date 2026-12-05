@@ -112,6 +112,26 @@ New run count: learning 10 × 2 = 20; without lessons 10 × 3 = 30; with lessons
 100.** About 25 more go to the live checks of the other features; the rest of the 200 is kept for reruns after
 failures outside the model.
 
+## Details settled while building the test, before any model run (5 Dec 2026)
+
+None of these changes what is measured or how it is judged. They are written down before the first model run.
+
+1. **The grader was tested first**, on all 50 tasks: as given fails, my fix passes, a second fix passes, a wrong fix
+   fails; the learning tasks' check catches the wrong fix, the test tasks' check lets it pass (so it hides the trap).
+   This is `tests/test_evals.py`.
+2. **Lessons need no person in this test.** The harness only uses a lesson built on check output after a person
+   approves it. Nobody approves here, so every run that may use lessons gets `--use-unapproved-lessons`: the
+   learning runs (so the second sees what the first wrote) and the with-lessons and placebo runs.
+3. **Placebo lessons go through the harness's normal choice**, like any lessons: a lesson that does not fit the task,
+   or names files that do not exist, is not shown. How many lessons each run was shown is recorded and reported.
+4. **Each run gets a fresh copy of the frozen lessons**, so counts written during one run never reach another.
+5. **One project has no trap test file:** in models_gen the trap is the build step (`python3 tools/gen.py`), which
+   the learning tasks' check runs first and the grader always runs.
+6. **The grader runs the agent's code in the harness's sandbox** (no network, writes only inside its copy).
+7. **Order:** step 1 runs the learning tasks of every project; step 2 runs, for every project, without lessons, then
+   with lessons, then placebo. Up to 5 projects run at the same time; the runs of one project are always one after
+   another.
+
 ## Changes after the first model run
 
 None yet.

@@ -1,0 +1,15 @@
+{
+  "note": "Fixed before the first model run (PLAN.md, change 6). Each project's 2 test tasks also run with the frozen lessons of the project named here, whose rule does not contradict its own. Every project gives its lessons to exactly one other project.",
+  "pairs": {
+    "shop_cents": "sorted_ids",
+    "models_gen": "lowercase_emails",
+    "changelog": "utc_times",
+    "utc_times": "registry",
+    "sorted_ids": "changelog",
+    "i18n_keys": "no_mutation",
+    "registry": "audit_log",
+    "no_mutation": "models_gen",
+    "lowercase_emails": "i18n_keys",
+    "audit_log": "shop_cents"
+  }
+}
