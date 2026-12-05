@@ -264,9 +264,17 @@ class _Handler(BaseHTTPRequestHandler):
         return None
 
     def do_OPTIONS(self) -> None:
-        self._send(405, b"no")
+        if not self._host_ok():
+            return self._send(403, b"wrong host")
+        return self._send(405, b"no")
 
-    do_PUT = do_DELETE = do_PATCH = do_OPTIONS
+    do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """Every error goes out with the same checks and headers as any other answer (not Python's own error page)."""
+        if getattr(self, "headers", None) is not None and not self._host_ok():
+            return self._send(403, b"wrong host")
+        return self._send(code, (message or "error").encode("utf-8", "replace")[:200])
 
 
 PAGE = """<!doctype html>
@@ -330,6 +338,7 @@ function setStatus(s) { text($("status"), s); }
 function handle(ev) {
   for (const [t, style] of ev.lines) line(t, style);
   const row = ev.row;
+  if (row.label) return;   // a sub-agent's rows are lines only, never page state (plan, cards, pause, status)
   if (row.type === "start" && !row.label) { text($("task"), row.task + "  (" + row.mode + " mode)"); setStatus("working"); }
   if (row.name === "plan") {
     const marks = {done: "✓", doing: "▶", todo: "○"}; const box = $("plan"); box.textContent = ""; box.className = "";
@@ -372,19 +381,20 @@ async function listen() {
 async function answer(choice) {
   if (!openApproval) return;
   // One answer per question (disabled = true: no double sends); the card closes when the agent has the answer.
-  const ids = ["yes", "no", "always"];
+  const ids = ["yes", "no", "always"], card = openApproval;
   for (const id of ids) $(id).disabled = true;
-  const ok = await post("/answer", {id: openApproval.id, answer: choice, reason: choice === "no" ? $("reason").value : ""});
-  if (!ok) busy(ids, false);
+  const ok = await post("/answer", {id: card.id, answer: choice, reason: choice === "no" ? $("reason").value : ""});
+  if (!ok && openApproval === card) busy(ids, false);   // only for the same card: a newer one keeps its wait
 }
 $("yes").onclick = () => answer("yes");
 $("no").onclick = () => answer("no");
 $("always").onclick = () => answer(openApproval && openApproval.kind === "command" ? "same" : "all");
 $("send-answer").onclick = async () => {
   if (!(openQuestion && $("answer").value.trim())) return;
+  const q = openQuestion;
   $("send-answer").disabled = true;
-  const ok = await post("/answer", {id: openQuestion.id, answer: $("answer").value});
-  if (ok) $("answer").value = ""; else busy(["send-answer"], false);
+  const ok = await post("/answer", {id: q.id, answer: $("answer").value});
+  if (ok) $("answer").value = ""; else if (openQuestion === q) busy(["send-answer"], false);
 };
 $("send").onclick = async () => {
   const m = $("message").value.trim(); if (!m) return;

@@ -115,7 +115,34 @@ def test_a_strange_key_header_is_refused_without_a_traceback(live: WebPage, capf
 def test_the_page_script_handles_failures_and_new_cards_safely(live: WebPage) -> None:
     body = _get(live, "/")[2].decode()
     assert '$("reason").value = ""' in body                                      # a reason is for one approval only
-    assert "if (!ok) busy(" in body                                              # a failed send gives the buttons back
+    assert "if (!ok && openApproval === card) busy(" in body                     # a failed send gives the buttons back
     assert "try { handle(JSON.parse(one)); } catch" in body                      # one bad row does not stop the page
     assert "setTimeout(() => { if (openApproval === row) busy(" in body and "800" in body   # a new card waits before it can be approved
     assert "if (ok) { $(\"message\").value = \"\"; sent(" in body                # the message stays in the box if sending failed
+
+
+# -- review round 4 -------------------------------------------------------------------------------------
+
+
+def _ask(web: WebPage, method: str, host: str) -> tuple[int, dict[str, str]]:
+    conn = http.client.HTTPConnection("127.0.0.1", web.port, timeout=5)
+    conn.request(method, "/", headers={"Host": host})
+    r = conn.getresponse()
+    r.read()
+    out = (r.status, {k.lower(): v for k, v in r.getheaders()})
+    conn.close()
+    return out
+
+
+@pytest.mark.parametrize("method", ["HEAD", "PUT", "DELETE", "PATCH"])
+def test_every_method_gets_the_host_check_and_the_strict_headers(live: WebPage, method: str) -> None:
+    status, headers = _ask(live, method, "evil.example")
+    assert status == 403 and "content-security-policy" in headers and headers.get("x-content-type-options") == "nosniff"
+    status, headers = _ask(live, method, f"127.0.0.1:{live.port}")
+    assert status in (405, 501) and "content-security-policy" in headers
+
+
+def test_the_page_script_keeps_cards_and_state_to_the_main_agent(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert "if (!ok && openApproval === card) busy(" in body          # a late failure does not unlock a newer card
+    assert "if (row.label) return;" in body                          # a sub-agent's rows are lines only, never page state
