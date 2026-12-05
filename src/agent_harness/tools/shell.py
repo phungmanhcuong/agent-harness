@@ -97,10 +97,10 @@ def _q(path: Path) -> str:
     return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _resolver_dir() -> Path | None:
-    """The folder under /run that /etc/resolv.conf points into, if it does: name lookups need it."""
+def _resolver() -> Path | None:
+    """The file under /run that /etc/resolv.conf points to, if it does: name lookups need it."""
     real = Path(os.path.realpath("/etc/resolv.conf"))
-    return real.parent if real.is_file() and Path("/run") in real.parents else None
+    return real if real.is_file() and Path("/run") in real.parents else None
 
 
 def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp: Path, net: bool, run_dir: Path | None = None) -> list[str]:
@@ -148,9 +148,9 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
                 # Empty folders of its own instead of the system's: builds can write to /tmp, and sockets of
                 # other programs under /run and /tmp (a container service, the desktop session) are not there.
                 "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run"]
-        resolver = _resolver_dir() if net else None
+        resolver = _resolver() if net else None
         if resolver is not None:
-            argv += ["--ro-bind", str(resolver), str(resolver)]   # name lookups need it
+            argv += ["--ro-bind", str(resolver), str(resolver)]   # name lookups need this one file, not its folder
         argv += ["--ro-bind", str(cwd), str(cwd)]   # the workspace may lie under one of the folders just emptied
         for w in (*write_roots, tmp):
             argv += ["--bind", str(w), str(w)]
@@ -178,11 +178,12 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
     )
 
 
-def _cut(text: str) -> str:
-    if len(text) <= MAX_OUTPUT:
+def _cut(text: str, omitted: int = 0) -> str:
+    """The two ends of a long output. `omitted` is what was already left out before `text` was read."""
+    if len(text) <= MAX_OUTPUT and not omitted:
         return text
     half = MAX_OUTPUT // 2
-    return f"{text[:half]}\n[... {len(text) - MAX_OUTPUT} characters cut ...]\n{text[-half:]}"
+    return f"{text[:half]}\n[... {max(0, len(text) - MAX_OUTPUT) + omitted} characters cut ...]\n{text[-half:]}"
 
 
 def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> tuple[int | None, str]:
@@ -215,13 +216,15 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
                 pass
             size = out.seek(0, os.SEEK_END)
             out.seek(0)
+            omitted = 0
             if size <= 2 * MAX_OUTPUT * 4:
                 raw = out.read()
             else:  # only the two ends are needed
                 head = out.read(MAX_OUTPUT * 4)
                 out.seek(size - MAX_OUTPUT * 4)
-                raw = head + b"\n[...]\n" + out.read()
-        return code, _cut(raw.decode("utf-8", errors="replace"))
+                raw = head + out.read()
+                omitted = size - len(raw)
+        return code, _cut(raw.decode("utf-8", errors="replace"), omitted)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

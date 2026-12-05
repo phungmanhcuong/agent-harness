@@ -74,7 +74,9 @@ text (a final answer) or an object with tool calls:
 
 `uv run harness resume RUN_DIR` continues a run that was interrupted or hit a limit. It takes `--model`
 (not remembered: give it again if it was not the default), `--allow-api-key`, `--max-turns` and `--max-tokens`;
-everything else, the check command included, comes from the run's record and is printed first. Resume only a
+everything else, the check command and the report folder included, comes from the run's record and is printed
+first. Token counts continue from the earlier part, so a run that stopped at its token limit needs a higher
+`--max-tokens`. Resume only a
 run folder you trust.
 
 ## What the agent can and cannot do

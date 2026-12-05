@@ -84,6 +84,10 @@ class Agent:
         self.config = replace(config, options=dict(config.options)) if config else Config()
         if self.config.mode not in MODES:
             raise ValueError(f"unknown mode '{self.config.mode}' (modes: {', '.join(MODES)})")
+        for name, least in (("max_turns", 1), ("max_tokens", 1), ("window", 1), ("parallel", 1), ("sub_turns", 1),
+                            ("same_call_limit", 2), ("check_rounds", 0), ("model_retries", 0)):
+            if getattr(self.config, name) < least:
+                raise ValueError(f"{name} must be at least {least}, not {getattr(self.config, name)}")
         self.mode: Mode = MODES[self.config.mode]
         self.parent = _parent
         root = Path(root)
@@ -126,6 +130,7 @@ class Agent:
         self._lock = threading.Lock()
         self._subs = 0
         self._logged_fetched: set[str] = set()
+        self._logged_changed: set[str] = set()
         self._finished: dict[str, Any] | None = None
         self._factor = 1.0          # real tokens per estimated token, learned from the model's own counts
         self._overhead: int | None = None   # tokens every call costs besides the conversation (system text, tool descriptions)
@@ -175,7 +180,13 @@ class Agent:
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
         agent._finished = loaded.end
-        agent._subs = len(list(run_dir.glob("sub-*.jsonl")))
+        numbers = [int(m.group(1)) for f in run_dir.glob("sub-*.jsonl") if (m := re.fullmatch(r"sub-(\d+)\.jsonl", f.name))]
+        agent._subs = max(numbers, default=0)
+        agent.ctx.changed |= loaded.changed
+        agent._logged_changed |= loaded.changed
+        if float(loaded.usage.get("factor", 0)) >= 1:
+            agent._factor = min(6.0, float(loaded.usage["factor"]))
+            agent._overhead = int(loaded.usage.get("overhead", 0))
         for sub in sorted(run_dir.glob("sub-*.jsonl")):   # what a sub-agent fetched and used, also if its answer was never recorded
             try:
                 part = load(sub)
@@ -282,10 +293,18 @@ class Agent:
         self.messages.append(m)
         # The usage so far goes on every line (the root's, which includes sub-agents), so a run that is cut
         # anywhere can count on from there.
+        self.transcript.message(m, self._snapshot())
+
+    def _snapshot(self) -> dict[str, Any]:
+        """What the whole run has used so far, plus what this agent has learned about token counts.
+        It goes on every line, so a run that is cut anywhere can count on from there."""
         root = self._root()
         with root._lock:
-            usage = {k: v for k, v in asdict(root.usage).items() if k != "extra"}
-        self.transcript.message(m, usage)
+            usage: dict[str, Any] = {k: v for k, v in asdict(root.usage).items() if k != "extra"}
+        if self.parent is None:
+            usage["factor"] = round(self._factor, 3)
+            usage["overhead"] = self._overhead or 0
+        return usage
 
     def _drain_steering(self) -> None:
         with self._lock:
@@ -369,10 +388,14 @@ class Agent:
             return
         self.messages = shorter
         self._compact_floor = int(context.size(shorter) * f)
-        self.usage.compactions += 1
+        a: Agent | None = self
+        while a is not None:   # a sub-agent's compaction also counts for every agent above it
+            with a._lock:
+                a.usage.compactions += 1
+            a = a.parent
         # What the model knew of the files may be gone with the old results: read again before changing.
         self.ctx.seen.clear()
-        self.transcript.compaction(shorter)
+        self.transcript.compaction(shorter, self._snapshot())
         self.transcript.event("compacted", how=how, before=now, after=context.size(shorter))
 
     def _end_check(self, answer: str) -> list[str]:
@@ -387,6 +410,10 @@ class Agent:
         if new:
             self._logged_fetched |= new
             self.transcript.event("fetched", urls=sorted(new))
+        files = self.ctx.changed - self._logged_changed
+        if files:
+            self._logged_changed |= files
+            self.transcript.event("changed", files=sorted(files))
 
     # -- tools ------------------------------------------------------------------------------
 
@@ -398,8 +425,11 @@ class Agent:
         return [self._run_tool(tc) for tc in calls]
 
     def _run_tool(self, tc: ToolCall) -> Message:
-        with self._lock:
-            self.usage.tool_calls += 1
+        a: Agent | None = self
+        while a is not None:   # counted at once for every agent above, so a cut run has it too
+            with a._lock:
+                a.usage.tool_calls += 1
+            a = a.parent
         tool = self.tools.get(tc.name)
         error = True
         if tool is None:
@@ -440,7 +470,6 @@ class Agent:
         with self._lock:
             self.ctx.fetched |= child.ctx.fetched  # the pages were really fetched, so the parent may cite them
             self.ctx.pages.update(child.ctx.pages)
-            self.usage.tool_calls += child.usage.tool_calls
         if result.status != DONE:
             return f"[sub-agent {n} stopped early: {result.status}. What it had so far:]\n{result.answer or '(nothing)'}"
         return result.answer

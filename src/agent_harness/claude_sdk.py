@@ -82,15 +82,15 @@ def usage_tokens(usage: Any) -> tuple[int, int]:
     return n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens")
 
 
-OTHER_BILLING = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
-                 "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+# Plus every CLAUDE_CODE_USE_* switch (Bedrock, Vertex, Foundry and whatever comes next).
+OTHER_BILLING = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 
 
 class ClaudeSDKModel:
     def __init__(self, model: str | None = None, allow_api_key: bool = False, timeout: float = 600) -> None:
         # The point of this model is the Claude Code login. Each of these settings sends the calls somewhere
         # else (an API key, a cloud account, another server), usually with a bill.
-        found = [n for n in OTHER_BILLING if os.environ.get(n)]
+        found = [n for n in os.environ if os.environ[n] and (n in OTHER_BILLING or n.startswith("CLAUDE_CODE_USE_"))]
         if found and not allow_api_key:
             raise ModelError(
                 f"{', '.join(found)} is set, so calls would not go through the Claude Code login and may be billed elsewhere. "

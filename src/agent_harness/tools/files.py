@@ -171,8 +171,7 @@ def _edit(ctx: Context, a: dict[str, Any]) -> str:
     if "\r\n" in text and "\n" not in text.replace("\r\n", ""):
         # The file has Windows line ends throughout, which read shows as plain line breaks. Match and write in the file's own form.
         new = new.replace("\r\n", "\n").replace("\n", "\r\n")
-        if old not in text:
-            old = old.replace("\r\n", "\n").replace("\n", "\r\n")
+        old = old.replace("\r\n", "\n").replace("\n", "\r\n")
     count = text.count(old)
     if count == 0:
         raise ToolError(f"old text not found in {shown}; it must match exactly, with its whitespace")

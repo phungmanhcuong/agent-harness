@@ -42,9 +42,9 @@ def make_model(name: str, allow_api_key: bool) -> Model:
 
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", default="claude", help="'claude' (the Claude Code default), a Claude model id, or fake:SCRIPT.json")
-    p.add_argument("--allow-api-key", action="store_true", help="run even when ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN is set (calls are then billed to it, not to the Claude Code login)")
+    p.add_argument("--allow-api-key", action="store_true", help="run even when ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL or a CLAUDE_CODE_USE_* switch is set (calls then do not go through the Claude Code login)")
     p.add_argument("--max-turns", type=int, default=None, help="model calls before the run stops (default 50)")
-    p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run")
+    p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run, sub-agents and earlier parts of a resumed run included (default 3,000,000)")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -104,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                 taken.append("network on")
             if config.read_workspace:
                 taken.append("workspace readable")
+            if config.mode == "research":
+                taken.append(f"report folder {config.report_dir}")
             print(f"Resuming with the settings of the record: {', '.join(taken)}. Only resume a run folder you trust.", file=sys.stderr)
             result = agent.resume_run()
         else:

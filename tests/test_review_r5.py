@@ -115,9 +115,9 @@ def test_macos_profile_closes_local_sockets_also_with_the_network_on(monkeypatch
 
 def test_linux_sandbox_keeps_name_lookups_working_with_the_network_on(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr("agent_harness.tools.shell.sandbox_kind", lambda: "bwrap")
-    monkeypatch.setattr("agent_harness.tools.shell._resolver_dir", lambda: Path("/run/NetworkManager"))
+    monkeypatch.setattr("agent_harness.tools.shell._resolver", lambda: Path("/run/NetworkManager/resolv.conf"))
     argv = sandbox_command("true", tmp_path, (tmp_path,), tmp_path, True)
-    assert " ".join(argv).count("--ro-bind /run/NetworkManager /run/NetworkManager") == 1
+    assert " ".join(argv).count("--ro-bind /run/NetworkManager/resolv.conf /run/NetworkManager/resolv.conf") == 1
     assert "/run/NetworkManager" not in " ".join(sandbox_command("true", tmp_path, (tmp_path,), tmp_path, False))
 
 

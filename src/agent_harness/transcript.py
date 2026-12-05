@@ -32,9 +32,12 @@ class Transcript:
             row["usage"] = usage  # what the run had used when this was written; a resumed run counts on from it
         self._add(row)
 
-    def compaction(self, messages: list[Message]) -> None:
+    def compaction(self, messages: list[Message], usage: dict[str, Any] | None = None) -> None:
         """After compaction the whole new conversation is written, so a reader never needs older lines."""
-        self._add({"type": "compaction", "messages": [m.to_dict() for m in messages]})
+        row: dict[str, Any] = {"type": "compaction", "messages": [m.to_dict() for m in messages]}
+        if usage is not None:
+            row["usage"] = usage
+        self._add(row)
 
     def event(self, name: str, **data: Any) -> None:
         self._add({"type": "event", "name": name, **data})
@@ -50,6 +53,7 @@ class Loaded:
     end: dict[str, Any] | None
     fetched: set[str] = field(default_factory=set)
     usage: dict[str, Any] = field(default_factory=dict)
+    changed: set[str] = field(default_factory=set)
 
 
 def _row(raw: bytes) -> dict[str, Any]:
@@ -116,7 +120,9 @@ def load(path: Path) -> Loaded:
                 out.fetched.update(str(u) for u in row["urls"])
             elif kind == "end":
                 out.end = row
-            if kind == "message" and isinstance(row.get("usage"), dict):
+            if kind == "event" and row.get("name") == "changed" and isinstance(row.get("files"), list):
+                out.changed.update(str(x) for x in row["files"])
+            if kind in ("message", "compaction") and isinstance(row.get("usage"), dict):
                 # The whole run's usage so far (a sub-agent writes the main agent's). It only grows, so the
                 # largest value seen is the latest. An end line holds one agent's own share and is not used.
                 for k, v in row["usage"].items():

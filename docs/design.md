@@ -73,8 +73,8 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
   and the strict MCP option with no server named, so a project's own `.claude` settings, hooks or MCP servers
   are not loaded. What the CLI reads for itself on this machine (its login, managed policy) is outside the
   harness's control and was not examined.
-- **A guard:** if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or one of the
-  `CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY` switches is set, the Claude CLI bills that key instead of the login, so the model
+- **A guard:** if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or any `CLAUDE_CODE_USE_*`
+  switch (Bedrock, Vertex and the like) is set, the Claude CLI bills that key instead of the login, so the model
   refuses to start unless `--allow-api-key` is given.
 
 ## Tools
@@ -247,7 +247,8 @@ model does not come from the record; without `--model` the default is used. A to
 off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
 result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
 changed. Fetched pages and their text are remembered. Token counts continue (they are written on every line,
-sub-agents included), so a run that stopped at its
+sub-agents and summaries included), and so do the list of changed files and what was learned about the
+model's token counts, so a run that stopped at its
 token limit needs a higher `--max-tokens` to go on; the turn limit counts from the resume. A last line that
 was cut while being written is removed first; any other damaged line is reported with its number.
 

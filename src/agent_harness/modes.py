@@ -62,7 +62,7 @@ class Mode:
 _SEG = r"(?:[\w.@+-]|\[[\w.@+-]*\]|\([\w.@+-]*\))+"   # one part of a path; [id] and (group) as some frameworks name folders
 _REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG}):(\d+)(?:-(\d+))?")
 _PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
-_URL = re.compile(r"https?://[^\s<>\[\]\"'`|\\^{}]+")
+_URL = re.compile(r"https?://[!#-&(-;=?-Z_a-z~]+")   # printable ASCII that can be in a URL; typographic punctuation ends it
 
 
 _TEXT_ENDS = frozenset(["py", "pyi", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "kt", "kts", "scala", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "swift", "m", "mm", "sh", "bash", "zsh", "ps1", "sql", "html", "htm", "css", "scss", "vue", "svelte", "md", "rst", "txt", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "lock", "gradle", "tf", "proto", "graphql", "ipynb", "csv", "tsv", "env", "dockerfile", "mk", "cmake"])
@@ -147,7 +147,7 @@ def report_path(ctx: Context) -> Path:
 
 
 MIN_QUOTE = 25
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE = re.compile(r"[ \t>]*(`{3,}|~{3,})(.*)$")   # at any indent: blocks inside list items are code too
 
 
 def without_code_blocks(text: str) -> str:
@@ -196,10 +196,11 @@ def fold(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
-def quotes(report: str) -> list[tuple[str, str]]:
-    """(quote, url) for every quote of the report: one or more lines in a row that start with '>',
-    with a URL. The URL at the end is the source; a link inside the quoted words belongs to the quote.
-    A quote over several lines is checked as a whole, so no line of it escapes the check."""
+def split_report(report: str) -> tuple[list[str], list[list[str]]]:
+    """(lines outside quotes, quote blocks). A quote block is one or more lines in a row that start
+    with '>'; a line that ends with its source closes the block, so two quotes in a row are two blocks.
+    Both checks (what is cited, what is quoted) use this one split."""
+    plain: list[str] = []
     blocks: list[list[str]] = []
     open_block = False
     for line in report.splitlines():
@@ -210,10 +211,20 @@ def quotes(report: str) -> list[tuple[str, str]]:
                 open_block = True
             if body:
                 blocks[-1].append(body)
-            if body and urls(without_code_spans(body)) and body.rstrip(" .)]*_").endswith(tuple(urls(without_code_spans(body))[-1:])):
+            found = urls(without_code_spans(body))
+            if found and body.rstrip(" .)]*_").endswith(found[-1]):
                 open_block = False   # the source closes the quote; the next '>' line starts a new one
         else:
             open_block = False
+            plain.append(line)
+    return plain, blocks
+
+
+def quotes(report: str) -> list[tuple[str, str]]:
+    """(quote, url) for every quote of the report. The URL at the end is the source; a link inside the
+    quoted words belongs to the quote. A quote over several lines is checked as a whole, so no line of
+    it escapes the check."""
+    _, blocks = split_report(report)
     out = []
     for lines in blocks:
         text = " ".join(lines)
@@ -239,23 +250,13 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
     pairs = quotes(text)
     # What counts as cited: every URL outside code. In a quote (one or more '>' lines in a row), the URL at
     # the end is the source; a link inside the quoted words is part of the quote if the source page has it.
-    cited: list[str] = []
-    block: list[str] = []
-
-    def close() -> None:
+    plain, blocks = split_report(text)
+    cited: list[str] = [u for line in plain for u in urls(without_code_spans(line))]
+    for block in blocks:
         found = urls(without_code_spans(" ".join(block)))
         if found:
             source_text = ctx.pages.get(norm_url(found[-1]), "")
             cited.extend([u for u in found[:-1] if u not in source_text] + found[-1:])
-        block.clear()
-
-    for line in text.splitlines():
-        if line.lstrip().startswith(">"):
-            block.append(line.lstrip().lstrip(">"))
-            continue
-        close()
-        cited.extend(urls(without_code_spans(line)))
-    close()
     cited = list(dict.fromkeys(cited))
     if not cited:
         return [f"The report at {shown} cites no URL. Every claim needs the URL of a page fetched in this run."]

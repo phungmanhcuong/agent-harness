@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +18,24 @@ class Denied(Exception):
 def _resolve(path: Path) -> Path:
     # realpath follows every symlink, also for a path that does not exist yet.
     return Path(os.path.realpath(path))
+
+
+def _as_on_disk(path: Path) -> Path:
+    """The path of an existing folder with the letter case the disk has. On a disk that ignores case,
+    /Users/me/myrepo opens /Users/me/MyRepo, but the sandbox compares with the real spelling."""
+    if sys.platform != "darwin":
+        return path
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return path
+    try:
+        import fcntl
+        return Path(fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024).rstrip(b"\0").decode())
+    except (OSError, AttributeError, UnicodeDecodeError):
+        return path
+    finally:
+        os.close(fd)
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -53,6 +72,7 @@ class Workspace:
         r = _resolve(Path(root))
         if not r.is_dir():
             raise Denied(f"workspace is not a folder: {root}")
+        r = _as_on_disk(r)
         rd = _resolve(Path(run_dir)) if run_dir else r / ".harness" / "runs" / "run"
         rr = None if read_roots is None else tuple(_resolve(Path(x)) for x in read_roots)
         return Workspace(r, tuple(_resolve(Path(w)) for w in write_roots), rd, rr)

@@ -6,6 +6,7 @@ address (also not through a redirect), and the text comes back marked as page co
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import http.client
 import ipaddress
@@ -80,16 +81,27 @@ def check_url(url: str, allow_private: bool = False) -> str:
     try:
         infos = socket.getaddrinfo(p.hostname, port or (443 if p.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
     except (socket.gaierror, UnicodeError) as e:
-        raise ToolError(f"cannot resolve {p.hostname}: {e}") from e
+        raise ToolError(f"cannot resolve {_short(p.hostname, 100)}: {e}") from e
     addresses = [str(info[4][0]) for info in infos]
     if not allow_private:
         for address in addresses:
             ip = ipaddress.ip_address(address.split("%")[0])
             if not _public(ip):
-                raise ToolError(f"{p.hostname} is a private or local address ({ip}); not fetched")
+                raise ToolError(f"{_short(p.hostname, 100)} is a private or local address ({ip}); not fetched")
     if not addresses:
         raise ToolError(f"cannot resolve {p.hostname}")
     return addresses[0]
+
+
+_EXPIRED = socket.socket()   # a mark in the list of open sockets: the deadline has passed
+_EXPIRED.close()
+
+
+def _register(opened: list[socket.socket], sock: socket.socket) -> None:
+    opened.append(sock)
+    if _EXPIRED in opened:   # checked after adding, so the deadline cannot slip between the two
+        sock.close()
+        raise TimeoutError("the time for this page is up")
 
 
 class _PinnedHTTP(http.client.HTTPConnection):
@@ -100,7 +112,7 @@ class _PinnedHTTP(http.client.HTTPConnection):
 
     def connect(self) -> None:
         self.sock = socket.create_connection((self.pinned, self.port), self.timeout)
-        self.opened.append(self.sock)
+        _register(self.opened, self.sock)
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
@@ -110,10 +122,10 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         raw = socket.create_connection((self.pinned, self.port), self.timeout)
-        self.opened.append(raw)
+        _register(self.opened, raw)
         # The certificate is still checked against the host name, not the address.
         self.sock = self.tls.wrap_socket(raw, server_hostname=self.host)
-        self.opened.append(self.sock)   # wrapping takes the connection over from `raw`: this is the one to close at the deadline
+        _register(self.opened, self.sock)   # wrapping takes the connection over from `raw`: this is the one to close at the deadline
 
 
 def _pinned_opener(address: str, sockets: list[socket.socket]) -> urllib.request.OpenerDirector:
@@ -202,6 +214,21 @@ def _short(text: object, limit: int = 200) -> str:
     return one if len(one) <= limit else one[:limit] + "[...]"
 
 
+TEXT_ENCODINGS = frozenset(["utf-8", "utf-16", "utf-16-le", "utf-16-be", "ascii", "latin-1", "iso8859-1", "iso8859-2", "iso8859-15", "cp1250", "cp1251", "cp1252", "koi8-r", "shift_jis", "euc_jp", "iso2022_jp", "gbk", "gb2312", "gb18030", "big5", "euc_kr"])
+
+
+def decode(data: bytes, charset: str) -> str:
+    """Bytes of a page as text. The server names the encoding, so only well-known text encodings are
+    taken; Python knows others (punycode, rot13, zlib) that are slow or are not text at all."""
+    try:
+        name = codecs.lookup(charset).name
+    except (LookupError, TypeError, ValueError):
+        name = "utf-8"
+    if name.replace("_", "-") not in TEXT_ENCODINGS and name not in TEXT_ENCODINGS:
+        name = "utf-8"
+    return data.decode(name, errors="replace")
+
+
 def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
     """GET with our own redirect loop, so every hop is checked. Returns (final url, content type, body)."""
     deadline = time.monotonic() + TOTAL_TIMEOUT
@@ -217,7 +244,8 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
     sockets: list[socket.socket] = []
 
     def cut() -> None:
-        for sock in sockets:
+        sockets.append(_EXPIRED)   # a connection opened after this moment sees the mark and closes itself
+        for sock in sockets[:-1]:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -253,10 +281,7 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
                 left()   # if the time is up, say that instead of the error the cut produced
                 raise ToolError(f"cannot fetch {_short(url)}: {_short(getattr(e, 'reason', e))}") from e
             left()
-            try:
-                return url, kind, data[:MAX_BYTES].decode(charset, errors="replace")
-            except (LookupError, UnicodeError):   # an encoding name that is unknown, or not for text
-                return url, kind, data[:MAX_BYTES].decode("utf-8", errors="replace")
+            return url, kind, decode(data[:MAX_BYTES], charset)
         raise ToolError(f"more than {MAX_REDIRECTS} redirects")
     finally:
         timer.cancel()
@@ -309,7 +334,7 @@ def _around(url: str, title: str, text: str, find: str) -> str:
             spans.append([a, b])
         at = low.find(needle, at + len(needle))
     if not spans:
-        raise ToolError(f"'{find}' does not occur in the text of {url} ({len(text)} characters). Try another word, or read the page with start.")
+        raise ToolError(f"'{_short(find, 80)}' does not occur in the text of {_short(url)} ({len(text)} characters). Try another word, or read the page with start.")
     parts = [f"[characters {a}-{b}]\n{text[a:b]}" for a, b in spans]
     more = f"\n[more matches not shown; the page has {low.count(needle)}]" if low.count(needle) > FIND_MATCHES else ""
     return fence(url, title, f"Parts of the page around '{find}' (the page has {len(text)} characters):\n", "\n[...]\n".join(parts)[:MAX_CHARS], more)
@@ -366,7 +391,10 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
     parser.feed(body)
     rows: list[str] = []
     for title, link, snippet in parser.rows:
-        q = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)
+        try:
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)
+        except ValueError:
+            continue   # a link that is not a URL
         if "uddg" in q:  # the search page wraps each result in its own redirect link
             link = q["uddg"][0]
         if link.startswith("//"):
