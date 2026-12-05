@@ -131,6 +131,11 @@ def report(result: Result, config: Config) -> None:
         if result.changes is not None:
             print(f"  Changed: {describe(result.changes)}", file=err)
             paths = [c["path"] for c in result.changes]
+            uncovered = sorted(set(result.changed) - set(paths))
+            if uncovered:
+                print(f"  Also changed, not covered by undo: {', '.join(uncovered)} (git ignores them, or they are inside another "
+                      "repository)", file=err)
+                paths += uncovered
             if result.changes:
                 print(f"  Undo all changes of this run: harness undo {result.run_dir}", file=err)
         else:

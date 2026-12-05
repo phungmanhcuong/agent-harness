@@ -19,7 +19,9 @@ from typing import Any
 TIMEOUT = 60
 EXCLUDE = (".harness/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/")
 SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
-        "-c", "core.safecrlf=false", "-c", "gc.auto=0", "-c", "advice.addEmbeddedRepo=false")
+        "-c", "core.safecrlf=false", "-c", "gc.auto=0", "-c", "advice.addEmbeddedRepo=false",
+        # The person's own ignore and attributes files (~/.config/git/...) are read even without a global config.
+        "-c", f"core.excludesFile={os.devnull}", "-c", f"core.attributesFile={os.devnull}")
 
 
 class CheckpointError(Exception):
@@ -40,6 +42,7 @@ class Checkpoints:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update({"GIT_DIR": str(self.git_dir), "GIT_WORK_TREE": str(self.root), "GIT_INDEX_FILE": str(self.index),
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_LITERAL_PATHSPECS": "1",   # a file named a[1].py is that file, not a pattern that also matches a1.py
                     "GIT_AUTHOR_NAME": "agent-harness", "GIT_AUTHOR_EMAIL": "harness@localhost",
                     "GIT_COMMITTER_NAME": "agent-harness", "GIT_COMMITTER_EMAIL": "harness@localhost"})
         try:
@@ -82,13 +85,17 @@ class Checkpoints:
 
     def changes(self, a: str, b: str) -> list[dict[str, Any]]:
         """What differs between two snapshots (or trees): path, status (added, modified, deleted), lines added and removed."""
+        # -z: names exactly as they are (no quoting of ", \ or control characters, no splitting at odd line breaks).
         status = {}
-        for line in self._git("diff", "--no-renames", "--name-status", a, b).splitlines():
-            code, _, path = line.partition("\t")
-            status[path] = {"A": "added", "D": "deleted"}.get(code[:1], "modified")
+        parts = self._git("diff", "--no-renames", "--name-status", "-z", a, b).split("\0")
+        for code, path in zip(parts[0::2], parts[1::2], strict=False):
+            if code:
+                status[path] = {"A": "added", "D": "deleted"}.get(code[:1], "modified")
         out = []
-        for line in self._git("diff", "--no-renames", "--numstat", a, b).splitlines():
-            added, removed, path = line.split("\t", 2)
+        for record in self._git("diff", "--no-renames", "--numstat", "-z", a, b).split("\0"):
+            if not record:
+                continue
+            added, removed, path = record.split("\t", 2)
             out.append({"path": path, "status": status.get(path, "modified"),
                         "added": None if added == "-" else int(added), "removed": None if removed == "-" else int(removed)})
         return sorted(out, key=lambda c: c["path"])
@@ -107,6 +114,21 @@ def describe(changes: list[dict[str, Any]]) -> str:
     return ", ".join(parts) or "nothing"
 
 
+def _overlaps(a: str, b: str) -> bool:
+    """The same file, or one is inside the other (a file that became a folder, or the reverse)."""
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _linked(root: Path, rel: str) -> bool:
+    """True if a folder on the way from the project root to this file is a link: it may lead out of the project."""
+    p = root
+    for part in Path(rel).parts[:-1]:
+        p = p / part
+        if p.is_symlink():
+            return True
+    return False
+
+
 def undo(run_dir: Path, force: bool = False) -> str:
     """Put every file the run changed back as it was before the run. Refuses files changed after the run, unless forced."""
     from .transcript import Transcript, load
@@ -121,19 +143,27 @@ def undo(run_dir: Path, force: bool = False) -> str:
         raise ValueError("the run has not ended: stop it first (harness say RUN_DIR --stop), or use --force")
     root = run_dir.parents[2]
     cp = Checkpoints(root, run_dir, "undo.index")
+    if (run_dir / "shadow.index").exists():
+        # Start from the run's own index: only files changed since are read again, and a file the run tracked stays
+        # tracked even if it is ignored now.
+        shutil.copyfile(run_dir / "shadow.index", cp.index)
     start, last = loaded.checkpoints[0], loaded.checkpoints[-1]
     touched = cp.changes(start, last)
     later = {c["path"] for c in cp.changes(last, cp.tree())}
-    clash = [c["path"] for c in touched if c["path"] in later]
+    clash = sorted({c["path"] for c in touched for path in later if _overlaps(c["path"], path)})
     if clash and not force:
         raise ValueError(f"these files were changed after the run: {', '.join(clash)}. Nothing was undone. "
                          "Use --force to put them back anyway (your later changes to them are lost).")
-    for c in touched:
+    skipped = [c["path"] for c in touched if _linked(root, c["path"])]
+    done = [c for c in touched if c["path"] not in skipped]
+    # New files first, deepest first, so that a file the run replaced by a folder can come back.
+    for c in sorted((c for c in done if c["status"] == "added"), key=lambda c: c["path"].count("/"), reverse=True):
         target = root / c["path"]
-        if c["status"] == "added":
-            if target.is_file() or target.is_symlink():
-                target.unlink()
-        else:
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+    for c in done:
+        if c["status"] != "added":
             cp._git("checkout", start, "--", c["path"])
-    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in touched], forced=force)
-    return f"{len(touched)} files put back as they were before the run: {describe(touched)}"
+    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped, forced=force)
+    note = f" Left alone, because a folder on the way is now a link: {', '.join(skipped)}." if skipped else ""
+    return f"{len(done)} files put back as they were before the run: {describe(done)}.{note}"

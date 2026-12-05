@@ -12,8 +12,19 @@ from .input import visible
 MAX_LINES = 60
 
 
+def _lines(text: str) -> list[str]:
+    """Lines split at newlines only: a carriage return stays in its line (and is shown), and a missing last newline
+    shows as a change. splitlines() would also split at form feeds and Unicode line separators and drop them."""
+    parts = text.split("\n")
+    if parts[-1] == "":
+        parts.pop()
+    else:
+        parts[-1] += "  [no newline at end of file]"
+    return parts
+
+
 def _diff(old: str, new: str, path: str) -> str:
-    lines = list(difflib.unified_diff(old.splitlines(), new.splitlines(), f"{path} (now)", f"{path} (after)", lineterm="", n=2))
+    lines = list(difflib.unified_diff(_lines(old), _lines(new), f"{path} (now)", f"{path} (after)", lineterm="", n=2))
     if len(lines) > MAX_LINES:
         lines = [*lines[:MAX_LINES], f"[... {len(lines) - MAX_LINES} more lines of the diff]"]
     return "\n".join(lines) or "(no change)"
@@ -41,7 +52,7 @@ def preview(ctx: Context, kind: str, args: dict[str, Any]) -> str:
     content = str(args.get("content", ""))
     if old is not None:
         return visible(_diff(old, content, path))
-    lines = content.splitlines()
+    lines = _lines(content)
     head = "\n".join("+" + line for line in lines[:MAX_LINES])
     more = f"\n[... {len(lines) - MAX_LINES} more lines]" if len(lines) > MAX_LINES else ""
     return visible(f"new file {path}, {len(lines)} lines\n{head}{more}")

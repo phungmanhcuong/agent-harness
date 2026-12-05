@@ -24,7 +24,7 @@ def visible(text: str) -> str:
             out.append(ch)
         elif ch == "\x1b":
             out.append("⟨ESC⟩")
-        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn") or ch in "  ":
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") or ch in "  ":
             out.append(f"⟨U+{ord(ch):04X}⟩")
         else:
             out.append(ch)

@@ -103,3 +103,91 @@ def test_harness_undo_command(ws: Path, capsys: pytest.CaptureFixture[str]) -> N
     assert main(["undo", str(a.run_dir)]) == 0
     assert "3 files put back" in capsys.readouterr().out and (ws / "README.md").exists()
     assert main(["undo", str(a.run_dir)]) == 2
+
+
+# -- review round 3 -------------------------------------------------------------------------------------
+
+
+def test_undo_never_removes_a_file_through_a_linked_folder(ws: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "data.txt").write_text("keep me")
+    a = run_code(ws, [calls(call("write", path="sub/data.txt", content="made\n")), "Made sub/data.txt"])
+    shutil.rmtree(ws / "sub")
+    (ws / "sub").symlink_to(outside)                          # after the run, the folder became a link
+    report = undo(a.run_dir, force=True)
+    assert (outside / "data.txt").read_text() == "keep me" and "sub/data.txt" in report and "link" in report
+
+
+def test_undo_treats_file_names_literally(ws: Path) -> None:
+    (ws / "a1.py").write_text("one\n")
+    (ws / "a[1].py").write_text("bracket\n")
+    a = run_code(ws, [calls(call("read", path="a[1].py")), calls(call("edit", path="a[1].py", old="bracket", new="changed")), "Changed a[1].py"])
+    (ws / "a1.py").write_text("the person's later work\n")
+    undo(a.run_dir)
+    assert (ws / "a[1].py").read_text() == "bracket\n" and (ws / "a1.py").read_text() == "the person's later work\n"
+
+
+def test_a_file_that_became_a_folder_after_the_run_counts_as_changed_later(ws: Path) -> None:
+    (ws / "notes").write_text("old notes\n")
+    a = run_code(ws, [calls(call("shell", command="rm notes")), "Removed notes"])
+    (ws / "notes").mkdir()
+    (ws / "notes" / "todo.txt").write_text("mine\n")
+    with pytest.raises(ValueError, match="changed after the run"):
+        undo(a.run_dir)
+    assert (ws / "notes" / "todo.txt").read_text() == "mine\n"
+
+
+def test_the_persons_own_git_ignore_file_is_not_used(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    xdg = tmp_path / "xdg"
+    (xdg / "git").mkdir(parents=True)
+    (xdg / "git" / "ignore").write_text("*.txt\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r1")
+    start = cp.snapshot("start")
+    (ws / "notes.txt").write_text("x\n")
+    end = cp.snapshot("end")
+    assert start and end and [c["path"] for c in cp.changes(start, end)] == ["notes.txt"]
+
+
+def test_a_change_to_an_ignored_file_is_named_as_not_covered_by_undo(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import json
+    (ws / ".gitignore").write_text(".env\n")
+    (ws / ".env").write_text("MODE=dev\n")
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps([{"tool_calls": [{"name": "read", "args": {"path": ".env"}}]},
+                                  {"tool_calls": [{"name": "edit", "args": {"path": ".env", "old": "dev", "new": "prod"}}]}, "Set prod in .env"]))
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--yes"]) == 0
+    err = capsys.readouterr().err
+    assert "Changed: nothing" in err and "not covered by undo: .env" in err
+
+
+def test_the_approval_diff_shows_line_ending_changes_and_hidden_characters(ws: Path) -> None:
+    from agent_harness.ui.preview import preview
+    (ws / "run.sh").write_text("echo hi\n")
+    ctx = Agent(FakeModel([]), ws, Config(mode="code")).ctx
+    shown = preview(ctx, "write", {"path": "run.sh", "content": "echo hi\r\n"})
+    assert "(no change)" not in shown and "⟨U+000D⟩" in shown
+    assert "no newline at end of file" in preview(ctx, "write", {"path": "run.sh", "content": "echo hi"})
+    assert "⟨U+2028⟩" in preview(ctx, "write", {"path": "new.js", "content": "// ok evil()\n"})
+
+
+def test_names_with_quotes_are_listed_and_undone(ws: Path) -> None:
+    a = run_code(ws, [calls(call("write", path='a"b.txt', content="x\n")), 'Made a"b.txt'])
+    assert a.result_changes is not None and [c["path"] for c in a.result_changes] == ['a"b.txt']
+    undo(a.run_dir)
+    assert not (ws / 'a"b.txt').exists()
+
+
+def test_a_name_with_a_line_separator_does_not_break_the_list(ws: Path) -> None:
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r1")
+    start = cp.snapshot("start")
+    (ws / "odd name.txt").write_text("x\n")
+    end = cp.snapshot("end")
+    assert start and end and [c["path"] for c in cp.changes(start, end)] == ["odd name.txt"]
+
+
+def test_a_file_the_run_also_ignored_does_not_block_undo(ws: Path) -> None:
+    a = run_code(ws, [calls(call("shell", command="printf 'more\\n' >> README.md && printf 'README.md\\n' > .gitignore")), "Done"])
+    undo(a.run_dir)
+    assert not (ws / ".gitignore").exists() and "more" not in (ws / "README.md").read_text()
