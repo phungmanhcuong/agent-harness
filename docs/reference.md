@@ -12,6 +12,7 @@ A test (`tests/test_docs.py`) fails if a command-line option or a setting is mis
 | `harness code "task"` | Change the code in `--dir`, with a sandboxed shell. |
 | `harness resume RUN_DIR` | Continue a run that stopped or was interrupted. |
 | `harness watch RUN_DIR` | Follow a run from another terminal, from its start until it ends. |
+| `harness say RUN_DIR "text"` | Send a message to a running agent; it reads it before its next step. |
 
 Run them as `uv run harness ...` from the repository, or as `harness ...` once the package is installed.
 
@@ -53,6 +54,14 @@ check command, report folder, network and sandbox choices) comes from the run's 
 `--model` is not remembered: give it again if it was not the default. Token counts continue from the earlier part;
 the turn count starts again.
 
+### Options of `say`
+
+`say` writes to the run's inbox (`inbox.jsonl` in the run folder), which the agent reads before each step.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--stop` | off | Ask the run to stop after the step in progress. It ends with the status `stopped` and can be resumed. |
+
 ### Options of `watch`
 
 `watch` shows the record of a run as it is written, with the same lines as the live view, and stops when the run
@@ -72,6 +81,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `token_limit` | `--max-tokens` was reached | 1 |
 | `stuck` | The same tool call returned the same result 5 times | 1 |
 | `model_error` | The model could not be reached, 3 times in a row | 1 |
+| `stopped` | A person asked it to stop (`harness say --stop`, or from the terminal) | 1 |
 | | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login | 2 |
 
 ## End checks

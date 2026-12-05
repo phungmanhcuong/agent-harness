@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import context
+from .inbox import Inbox
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode
@@ -25,6 +26,8 @@ from .workspace import Denied, Workspace
 
 SMALL = 1000   # estimated tokens: below this a conversation says nothing about the token factor
 DONE, CHECK_FAILED, TURN_LIMIT, TOKEN_LIMIT, MODEL_ERROR, STUCK = "done", "check_failed", "turn_limit", "token_limit", "model_error", "stuck"
+STOPPED = "stopped"   # a person asked the run to stop; it can be resumed
+PERSON = "Message from the person: "
 
 
 @dataclass
@@ -129,6 +132,10 @@ class Agent:
         self.usage = Usage()
         self.messages: list[Message] = []
         self._steer: deque[str] = deque()
+        self._stop_requested = threading.Event()
+        self._resumed_at = 0.0   # a stop posted before a resume belongs to the earlier part of the run
+        # Only the main agent has an inbox: a person talks to the run, not to a sub-agent.
+        self.inbox: Inbox | None = Inbox(self.run_dir / "inbox.jsonl") if _parent is None else None
         self._lock = threading.Lock()
         self._subs = 0
         self._logged_fetched: set[str] = set()
@@ -148,6 +155,24 @@ class Agent:
         """Add a user message to a run in progress. It is read before the next model call."""
         with self._lock:
             self._steer.append(text)
+
+    def stop(self) -> None:
+        """Ask the run to stop after the step in progress. The run ends with the status `stopped`."""
+        self._stop_requested.set()
+
+    def _read_inbox(self) -> None:
+        if self.inbox is None:
+            return
+        entries = self.inbox.read_new()
+        for e in entries:
+            kind = e.get("type")
+            if kind == "message" and isinstance(e.get("text"), str) and e["text"].strip():
+                with self._lock:
+                    self._steer.append(PERSON + e["text"].strip())
+            elif kind == "stop" and float(e.get("at", 0) or 0) >= self._resumed_at:
+                self._stop_requested.set()
+        if entries:   # where reading got to, so a resumed run does not read the same entries again
+            self.transcript.event("inbox_read", offset=self.inbox.offset)
 
     def system(self) -> str:
         role = SUB if self.parent else self.mode.prompt(self.ctx)
@@ -184,6 +209,9 @@ class Agent:
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
         agent._finished = loaded.end
+        agent._resumed_at = time.time()
+        if agent.inbox is not None:
+            agent.inbox.offset = loaded.inbox_offset
         numbers = [int(m.group(1)) for f in run_dir.glob("sub-*.jsonl") if (m := re.fullmatch(r"sub-(\d+)\.jsonl", f.name))]
         agent._subs = max(numbers, default=0)
         agent.ctx.changed |= loaded.changed
@@ -238,7 +266,11 @@ class Agent:
         status, answer, problems = TURN_LIMIT, "", []
         check_rounds = 0
         for _ in range(c.max_turns):
+            self._read_inbox()
             self._drain_steering()
+            if self._stop_requested.is_set():
+                status = STOPPED
+                break
             if self._total_tokens() >= c.max_tokens:
                 status = TOKEN_LIMIT
                 break
@@ -284,9 +316,17 @@ class Agent:
             self._log_fetched()   # before the results: a run cut right after them still knows its pages
             for m in results:
                 self._add(m)
+            self._read_inbox()
+            if self._stop_requested.is_set():   # after the step in progress, never in the middle of it
+                self._drain_steering()
+                status = STOPPED
+                break
             if worst >= c.same_call_limit:
                 status, problems = STUCK, [f"the same tool call returned the same result {worst} times"]
                 break
+        if status == STOPPED:
+            problems = ["stopped by the person"]
+            self.transcript.event("stopped")
         if status == TURN_LIMIT:
             problems = [f"the turn limit of {c.max_turns} was reached"]
         elif status == TOKEN_LIMIT:

@@ -92,6 +92,6 @@ For a person, not a log:
 ## 7. The web page (option)
 
 `--web` opens a page on this machine only, with the same steps as a timeline, the plan, the changed files, the
-approval buttons, a message box and a stop button. The terminal stays the default. Security is described in
-[design.md](design.md#the-web-page) once it is built; the rules are: 127.0.0.1 only, a one-time key, checked
-`Host` and `Origin` on every request, no cross-site access, and agent text always shown as text, never as HTML.
+approval buttons, a message box and a stop button. The terminal stays the default. The security rules: 127.0.0.1
+only, a one-time key, checked `Host` and `Origin` on every request, no cross-site access, and agent text always shown
+as text, never as HTML.

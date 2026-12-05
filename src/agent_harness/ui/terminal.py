@@ -104,8 +104,8 @@ class TerminalView:
         elif role == "user" and text and not text.startswith(CHECK_PREFIX):
             if text.startswith(RESUMED_PREFIX):
                 self._say(label, "⏯  The run continues after an interruption.", "yellow")
-            elif m is not None and not label and self._seen_task:
-                self._say(label, f"💬 Message: {short(text, 300)}", "cyan")
+            elif not label and self._seen_task:
+                self._say(label, f"💬 {short(text, 300)}" if text.startswith("Message from the person:") else f"💬 Message: {short(text, 300)}", "cyan")
             self._seen_task = True
         elif role == "tool" and self.level == "verbose":
             body = text if len(text) <= 2000 else text[:2000] + f"\n[... {len(text) - 2000} more characters]"
@@ -134,6 +134,8 @@ class TerminalView:
             self._say(label, f"⚠  The model did not answer (try {row.get('attempt', '?')}): {short(str(row.get('error', '')), 160)}", "yellow")
         elif name == "resumed":
             pass   # the message that follows says it
+        elif name == "stopped" and not label:
+            self._say("", "⏹  Stopped by the person. It can be continued with `harness resume` on this run.", "yellow")
 
     def _end(self, label: str, row: dict[str, Any]) -> None:
         status = row.get("status", "?")

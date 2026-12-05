@@ -71,6 +71,7 @@ class Loaded:
     fetched: set[str] = field(default_factory=set)
     usage: dict[str, Any] = field(default_factory=dict)
     changed: set[str] = field(default_factory=set)
+    inbox_offset: int = 0
 
 
 def _row(raw: bytes) -> dict[str, Any]:
@@ -137,6 +138,8 @@ def load(path: Path) -> Loaded:
                 out.fetched.update(str(u) for u in row["urls"])
             elif kind == "end":
                 out.end = row
+            if kind == "event" and row.get("name") == "inbox_read" and isinstance(row.get("offset"), int):
+                out.inbox_offset = row["offset"]
             if kind == "event" and row.get("name") == "changed" and isinstance(row.get("files"), list):
                 out.changed.update(str(x) for x in row["files"])
             if kind != "end" and isinstance(row.get("usage"), dict):

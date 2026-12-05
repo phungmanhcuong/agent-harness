@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .inbox import Inbox
 from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
@@ -75,6 +76,10 @@ def parser() -> argparse.ArgumentParser:
     r = sub.add_parser("resume", help="continue an interrupted run")
     r.add_argument("run_dir")
     _common(r, resume=True)
+    s = sub.add_parser("say", help="send a message to a running agent, or ask it to stop")
+    s.add_argument("run_dir")
+    s.add_argument("text", nargs="?", default="", help="the message")
+    s.add_argument("--stop", action="store_true", help="ask the run to stop after the step in progress")
     w = sub.add_parser("watch", help="follow a run from another terminal, from its start until it ends")
     w.add_argument("run_dir")
     w.add_argument("--verbose", action="store_true", help="also show the full result of every tool call")
@@ -102,6 +107,19 @@ def report(result: Result, config: Config) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
+    if a.command == "say":
+        if not (Path(a.run_dir) / "transcript.jsonl").exists():
+            print(f"harness: no run record in {a.run_dir}", file=sys.stderr)
+            return 2
+        if not a.text.strip() and not a.stop:
+            print("harness: give a message, or --stop", file=sys.stderr)
+            return 2
+        box = Inbox(Path(a.run_dir) / "inbox.jsonl")
+        if a.text.strip():
+            box.post({"type": "message", "text": a.text.strip()})
+        if a.stop:
+            box.post({"type": "stop"})
+        return 0
     if a.command == "watch":
         run_dir = Path(a.run_dir)
         if not (run_dir / "transcript.jsonl").exists():
