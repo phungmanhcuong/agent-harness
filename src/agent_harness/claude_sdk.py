@@ -37,7 +37,12 @@ SCHEMA: dict[str, Any] = {
 PROTOCOL = """How you answer: only through the structured output, with two fields.
 - text: what you say this turn.
 - tool_calls: a list of {name, args}. args must follow the tool's parameters. An empty list means you are finished and text is your final answer.
-You have no other tools than the ones listed here, and you cannot run anything yourself.
+
+How tools work here. The tools listed below are not functions you can call directly: trying to invoke one directly fails with "No such tool available".
+To use a tool, put it in the tool_calls list of your answer and end your turn. The harness then runs every call in the list and gives you the results
+in the next turn, as messages with the role "tool". Example of a turn that uses two tools:
+{"text": "I look for the definition.", "tool_calls": [{"name": "search", "args": {"pattern": "def main"}}, {"name": "read", "args": {"path": "README.md"}}]}
+Never say a tool is unavailable when it is in the list below; ask for it through tool_calls.
 
 The conversation so far is given as a JSON list of messages. Roles: user (the task and later instructions), assistant (your earlier turns),
 tool (the result of one of your tool calls), summary (a note that replaces older turns)."""

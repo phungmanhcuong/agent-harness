@@ -93,23 +93,43 @@ def test_redirect_loop_ends(ro: Context, site: str) -> None:
 
 
 def test_long_page_is_read_in_parts(ro: Context, site: str) -> None:
-    conftest.PAGES["/long"] = (200, "text/plain", "a" * 20_000 + "b" * 5_000, {})
+    conftest.PAGES["/long"] = (200, "text/plain", "a" * 16_000 + "b" * 5_000, {})
     ro.options["allow_private_urls"] = True
     first = FETCH_TOOL.run(ro, {"url": site + "/long"})
-    assert "start=20000" in first and "b" * 10 not in first
-    assert "b" * 5_000 in FETCH_TOOL.run(ro, {"url": site + "/long", "start": 20_000})
+    assert "start=16000" in first and "b" * 10 not in first and len(first) < 20_000  # small enough to stay in the conversation
+    assert "b" * 5_000 in FETCH_TOOL.run(ro, {"url": site + "/long", "start": 16_000})
+
+
+def test_find_returns_the_parts_around_a_phrase(ro: Context, site: str) -> None:
+    page = "x" * 50_000 + " The 418 status code is reserved. " + "y" * 50_000 + " See 418 (Unused) again. " + "z" * 9_000
+    conftest.PAGES["/rfc"] = (200, "text/plain", page, {})
+    ro.options["allow_private_urls"] = True
+    out = FETCH_TOOL.run(ro, {"url": site + "/rfc", "find": "418"})
+    assert "The 418 status code is reserved." in out and "See 418 (Unused) again." in out and len(out) < 8_000
+    assert "[characters 4" in out and "the page has 109059 characters" in out
+    with pytest.raises(ToolError, match="does not occur"):
+        FETCH_TOOL.run(ro, {"url": site + "/rfc", "find": "teapot"})
+    assert ro.pages[norm_url(site + "/rfc")] == page  # the whole page is kept for the quote check
 
 
 def test_search_lists_results(ro: Context, site: str) -> None:
     body = (
-        '<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fe.org%2Fpaper&amp;rut=1">The <b>Paper</b></a>'
-        '<a class="result__a" href="https://f.org/doc">Doc</a>'
+        "<table><tr><td><a rel=\"nofollow\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fe.org%2Fpaper&amp;rut=1\" class='result-link'>The <b>Paper</b></a></td></tr>"
+        "<tr><td class='result-snippet'>A <b>short</b> text\n about it.</td></tr>"
+        '<tr><td><a class="result__a" href="https://f.org/doc">Doc &amp; more</a></td></tr></table>'
     )
     conftest.PAGES["/s"] = (200, "text/html", body, {})
     ro.options.update(allow_private_urls=True, search_url=site + "/s?q={q}")
     out = SEARCH_TOOL.run(ro, {"query": "agent harness"})
-    assert "1. The Paper\n   https://e.org/paper\n2. Doc\n   https://f.org/doc" in out
+    assert "1. The Paper\n   https://e.org/paper\n   A short text about it.\n2. Doc & more\n   https://f.org/doc" in out
     assert not ro.fetched  # a search result is not a fetched source
+
+
+def test_search_page_that_asks_for_a_human_check_is_not_worked_around(ro: Context, site: str) -> None:
+    conftest.PAGES["/s"] = (200, "text/html", "<html><form id='challenge-form' action='/anomaly.js'>Select all squares</form></html>", {})
+    ro.options.update(allow_private_urls=True, search_url=site + "/s?q={q}")
+    with pytest.raises(ToolError, match="human check"):
+        SEARCH_TOOL.run(ro, {"query": "x"})
 
 
 def test_search_with_no_results_says_so(ro: Context, site: str) -> None:
