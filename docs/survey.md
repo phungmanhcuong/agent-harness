@@ -15,6 +15,10 @@ not exist".
 - OpenHands: the repository at this commit holds only the web front end. The agent core lives in a separate
   repository that was not read, so OpenHands has almost no findings here.
 - Star counts are popularity, not quality, and can be inflated. They were used only to pick what to read.
+- A reviewer (Gemini) later named rows that may be out of date in practice, because a setting file or newer
+  release overrides the constant read here: gemini-cli's turn limit and next-speaker check, opencode's shell
+  timeout behaviour, codex's and cline's storage. These were not rechecked; the table says what the code at the
+  commit says.
 - Nothing was run. The findings say what the code does, not how well it works.
 - No code was copied from any of these projects. Their licences are in the table.
 

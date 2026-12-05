@@ -10,7 +10,7 @@ done, with a check in code instead of the model's word.
 | `research` | a question to answer from sources | only its report folder | the report cites at least one source, and every source was fetched in this run and is quoted word for word |
 | `code` | a change to make | only the workspace, in a sandbox | your check command exits with 0 (no `--check`, no check) |
 
-It is about 1,600 statements with no dependency besides the model client. It was built after reading the source
+It is about 1,900 statements with no dependency besides the model client. It was built after reading the source
 of 16 open-source harnesses; what each one does is in [docs/survey.md](docs/survey.md), and the choices made here
 are in [docs/design.md](docs/design.md).
 

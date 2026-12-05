@@ -9,7 +9,7 @@ A model can only produce text. A harness is the program around it that turns tex
 which tools exist, runs the tool calls the model asks for, feeds the results back, keeps the conversation inside
 the model's window, decides what the model is allowed to do, and decides when the work is finished.
 
-This harness is small on purpose (about 1,600 statements) and has no dependency besides the model client. It has
+This harness is small on purpose (about 1,900 statements) and has no dependency besides the model client. It has
 three modes, because the three uses need different rules:
 
 | Mode | The task | May change | Done when |
