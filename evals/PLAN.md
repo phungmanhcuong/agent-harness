@@ -154,3 +154,18 @@ no lessons to compare):
    the test tasks of 8 of the 10 projects every time. With only 2 projects able to improve, the exact test cannot go
    below p = 0.5, so the rule set in advance cannot say "lessons help" in run 2. As an extra look, clearly marked as
    not part of the judgement, the report also gives those 2 projects on their own.
+
+## Changes after run 2 (5 Dec 2026, written before run 3 started)
+
+Run 2 was stopped after 41 recorded runs: [results/2026-12-05-run2](results/2026-12-05-run2/NOTE.md).
+
+1. **Again no lesson was written: the agent tests its own work.** The harness tells the agent its check command; the
+   agent ran it itself, saw it fail, fixed the code, and only then answered. So the harness's end check passed at once
+   in all 20 learning runs, and the harness, which learned only from a failed end check, never saw the mistake.
+   **Change in the harness:** a `check` tool in code mode runs the same check command; a failed check that the agent
+   ran itself (with that tool, or the check command in the shell) counts as evidence, like a failed end check. The
+   run must still end done, with a change, without touching a test.
+2. **Run 3 = the learning tasks (20 runs) and the with-lessons tasks (30 runs), no placebo, no automatic reruns.**
+   The live runs approved are 200; 146 are used. The placebo arm is left out to stay within them: the rule set in
+   advance cannot say "lessons help" in this test anyway (point 4 above). The without-lessons arm of run 1 is reused
+   as before. If the learning runs again write no lesson, the with-lessons runs are not made.

@@ -44,6 +44,7 @@ class Runner:
         self.pairs: dict[str, str] = json.loads((Path(__file__).parent / "placebo.json").read_text())["pairs"]
         self.count = 0
         self.arms = ["without", "with", "placebo"]
+        self.attempts = 3
 
     def scrub(self, text: str) -> str:
         for real, shown in ((self.work.resolve(), "$WORK"), (self.work, "$WORK"), (Path.home().resolve(), "~"), (Path.home(), "~")):
@@ -71,7 +72,7 @@ class Runner:
 
     def one(self, name: str, arm: str, tid: str) -> dict[str, Any]:
         p, t = project(name), task(project(name), tid)
-        for attempt in (1, 2, 3):
+        for attempt in range(1, self.attempts + 1):
             ws = self.workspace(name)
             make_workspace(ws, p, t)
             hidden = self.work / "hidden" / name / tid   # outside the project: the agent meets these only when the check fails
@@ -112,6 +113,8 @@ class Runner:
             row.update(status=str((loaded.end or {}).get("status", "no_end")), passed=g.passed,
                        grader=self.scrub(g.output[-1500:]),
                        check_rounds=names.count("check_failed"), first_answer_accepted="check_failed" not in names,
+                       self_checks_failed=names.count("self_check_failed"),
+                       check_tool_calls=sum(1 for e in events if e.get("name") == "tool_start" and e.get("tool") == "check"),
                        lessons_shown=next((e.get("ids") for e in events if e.get("name") == "lessons_used"), []),
                        lessons_learned=[e.get("id") for e in events if e.get("name") == "lesson_learned"],
                        models_answered=sorted({str(e.get("model")) for e in events if e.get("name") == "model_answered"}),
@@ -169,12 +172,14 @@ def main(argv: list[str]) -> int:
     a.add_argument("--workers", type=int, default=5)
     a.add_argument("--model", default=MODEL)
     a.add_argument("--arms", default="learn,without,with,placebo", help="which arms to run (run 2 reuses run 1's without arm)")
+    a.add_argument("--attempts", type=int, default=3, help="tries per run when the model cannot be reached (1: never rerun)")
     args = a.parse_args(argv)
     out, work = Path(args.out), Path(args.work)
     out.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     names = [n for n in args.projects.split(",") if n]
     runner = Runner(out, work, args.model, Path(sys.executable).parent / "harness")
+    runner.attempts = max(1, args.attempts)
     (out / "settings.json").write_text(json.dumps({**versions(args.model), "projects": names, "started": time.strftime("%Y-%m-%d %H:%M")},
                                                   indent=2) + "\n")
     arms = [x for x in args.arms.split(",") if x]
