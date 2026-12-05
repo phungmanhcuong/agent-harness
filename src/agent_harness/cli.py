@@ -40,11 +40,13 @@ def make_model(name: str, allow_api_key: bool) -> Model:
     return ClaudeSDKModel(None if name == "claude" else name, allow_api_key=allow_api_key)
 
 
-def _common(p: argparse.ArgumentParser) -> None:
+def _common(p: argparse.ArgumentParser, resume: bool = False) -> None:
     p.add_argument("--model", default="claude", help="'claude' (the Claude Code default), a Claude model id, or fake:SCRIPT.json")
     p.add_argument("--allow-api-key", action="store_true", help="run even when ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL or a CLAUDE_CODE_USE_* switch is set (calls then do not go through the Claude Code login)")
-    p.add_argument("--max-turns", type=int, default=None, help="model calls before the run stops (default 50)")
-    p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run, sub-agents and earlier parts of a resumed run included (default 3,000,000)")
+    kept = "; default: the value in the run's record" if resume else ""
+    p.add_argument("--max-turns", type=int, default=None,
+                   help="model calls before the run stops" + (f", counted from this resume{kept}" if resume else " (default 50)"))
+    p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run, sub-agents and earlier parts of a resumed run included" + (kept if resume else " (default 3,000,000)"))
 
 
 def parser() -> argparse.ArgumentParser:
@@ -67,7 +69,7 @@ def parser() -> argparse.ArgumentParser:
             m.add_argument("--unsafe-shell", action="store_true", help="run shell commands without a sandbox")
     r = sub.add_parser("resume", help="continue an interrupted run")
     r.add_argument("run_dir")
-    _common(r)
+    _common(r, resume=True)
     return p
 
 
@@ -95,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
             agent = Agent.resume(model, a.run_dir, **changes)
             config = agent.config
             # These come from the run's record, not from this command line: say so before anything runs.
-            taken = [f"mode {config.mode}"]
+            taken = [f"workspace {agent.ctx.workspace.root}", f"mode {config.mode}"]
             if config.check:
                 taken.append(f"check command `{config.check}`")
             if config.unsafe_shell:

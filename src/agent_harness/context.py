@@ -53,7 +53,7 @@ def spill(text: str, folder: Path, name: str, shown: str) -> str:
     if len(text) <= SPILL_CHARS:
         return text
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / name).write_text(text, encoding="utf-8")
+    (folder / name).write_text(text, encoding="utf-8", errors="backslashreplace")
     half = SPILL_KEEP // 2
     return (f"{text[:half]}\n[... {len(text) - SPILL_KEEP} of {len(text)} characters left out. "
             f"The full result is in {shown}; read it with the read tool (offset, limit) or search it. ...]\n{text[-half:]}")

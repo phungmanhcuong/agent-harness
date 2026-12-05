@@ -19,7 +19,8 @@ class Transcript:
 
     def _add(self, row: dict[str, Any]) -> None:
         row["at"] = round(time.time(), 3)
-        with self.path.open("a", encoding="utf-8") as f:
+        # backslashreplace: text from a tool can hold a half character that UTF-8 cannot write; the record must not fail on it.
+        with self.path.open("a", encoding="utf-8", errors="backslashreplace") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
 
@@ -39,8 +40,11 @@ class Transcript:
             row["usage"] = usage
         self._add(row)
 
-    def event(self, name: str, **data: Any) -> None:
-        self._add({"type": "event", "name": name, **data})
+    def event(self, name: str, usage: dict[str, Any] | None = None, **data: Any) -> None:
+        row: dict[str, Any] = {"type": "event", "name": name, **data}
+        if usage is not None:
+            row["usage"] = usage
+        self._add(row)
 
     def end(self, status: str, answer: str, usage: dict[str, Any]) -> None:
         self._add({"type": "end", "status": status, "answer": answer, "usage": usage})
@@ -122,11 +126,13 @@ def load(path: Path) -> Loaded:
                 out.end = row
             if kind == "event" and row.get("name") == "changed" and isinstance(row.get("files"), list):
                 out.changed.update(str(x) for x in row["files"])
-            if kind in ("message", "compaction") and isinstance(row.get("usage"), dict):
-                # The whole run's usage so far (a sub-agent writes the main agent's). It only grows, so the
-                # largest value seen is the latest. An end line holds one agent's own share and is not used.
+            if kind != "end" and isinstance(row.get("usage"), dict):
+                # The whole run's usage so far (a sub-agent writes the main agent's). The counters only grow,
+                # so the largest value seen is the latest; what was learned about token counts (factor,
+                # overhead) goes up and down, so there the last value counts. An end line holds one agent's
+                # own share and is not used.
                 for k, v in row["usage"].items():
-                    out.usage[k] = max(out.usage.get(k, 0), v)
+                    out.usage[k] = v if k in ("factor", "overhead") else max(out.usage.get(k, 0), v)
             if kind in ("message", "compaction"):
                 out.end = None  # work after an end line: the run was resumed
         except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError) as e:

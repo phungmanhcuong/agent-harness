@@ -186,7 +186,7 @@ class Agent:
         agent._logged_changed |= loaded.changed
         if float(loaded.usage.get("factor", 0)) >= 1:
             agent._factor = min(6.0, float(loaded.usage["factor"]))
-            agent._overhead = int(loaded.usage.get("overhead", 0))
+            agent._overhead = int(loaded.usage.get("overhead", 0)) or None   # 0 means "not learned yet"
         for sub in sorted(run_dir.glob("sub-*.jsonl")):   # what a sub-agent fetched and used, also if its answer was never recorded
             try:
                 part = load(sub)
@@ -381,6 +381,8 @@ class Agent:
             except ModelError as e:
                 self.transcript.event("compaction_failed", error=str(e))
                 summarised = None
+            if summarised is None:   # the attempt may have cost tokens: record them where a resume will find them
+                self.transcript.event("compaction_failed", usage=self._snapshot(), error="no usable summary")
             if summarised is not None and context.size(summarised) < context.size(masked):
                 shorter, how = summarised, "summary"
         if context.size(shorter) >= now:
@@ -395,6 +397,7 @@ class Agent:
             a = a.parent
         # What the model knew of the files may be gone with the old results: read again before changing.
         self.ctx.seen.clear()
+        self._repeats.clear()   # asking again for a result that was just left out is not a loop
         self.transcript.compaction(shorter, self._snapshot())
         self.transcript.event("compacted", how=how, before=now, after=context.size(shorter))
 
@@ -464,6 +467,7 @@ class Agent:
         tools = tuple(t for t in self.tools.values() if t.kind in PARALLEL_KINDS and t.kind != SPAWN)
         config = Config(mode=self.mode.name, max_turns=self.config.sub_turns, max_tokens=self.config.max_tokens,
                         window=self.config.window, model_retries=self.config.model_retries, parallel=self.config.parallel,
+                        same_call_limit=self.config.same_call_limit, net=self.config.net,
                         report_dir=self.config.report_dir, read_workspace=self.config.read_workspace, options=dict(self.config.options))
         child = Agent(self.model, self.ctx.workspace.root, config, _parent=self, _tools=tools, _name=f"sub-{n}")
         result = child.run(task)
