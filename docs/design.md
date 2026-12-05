@@ -123,7 +123,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
    passed on. Neither is the harness's own Python environment: with `uv run harness ...` the project's `pytest`
    would otherwise be the harness's. On macOS the profile also forbids asking the system to start a program (`open`, launchd jobs,
    AppleEvents) and closes the keychain; without that rule a test on this project's own first profile started
-   an application outside the sandbox. It also forbids storing preferences through the system's preference
+   an application outside the sandbox. A command may send signals only to its own children; a test showed
+   that without this rule it could stop any of the user's programs. It also forbids storing preferences through the system's preference
    service, which a second test showed to be a way to write outside the write folders. On Linux the command gets its own session and process list, so it
    cannot type into the caller's terminal or read the harness's environment from `/proc`. Without a working sandbox the
    shell tool refuses to run; `--unsafe-shell` turns that off on purpose. 8 of the 10 surveyed coding harnesses
@@ -136,7 +137,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
   elsewhere is not.
 - On Linux, `bwrap` protects by mounting, so it can protect only the `.git` folders that exist when the command
   starts (at any depth): a command can create a new one, in a workspace without one or in a new sub-folder. On
-  macOS the rule is on the name, so that is not possible there. The file tools refuse `.git/` on both.
+  macOS the rule is on the name, so that is not possible there. On Linux a command can also rename the folder
+  above a protected `.git` and put a new one in its place. The file tools refuse `.git/` on both.
 - On Linux the command gets empty `/tmp`, `/var/tmp` and `/run` folders of its own. Builds can write to `/tmp`,
   and sockets of other programs there (a container service, the desktop session) are out of reach; a build
   that needs one of those sockets will fail.

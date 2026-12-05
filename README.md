@@ -43,7 +43,8 @@ uv run harness research "What does RFC 9110 say about the 418 status code?" --di
 uv run harness code "Make the failing test pass" --dir ~/code/project --check "pytest -q"
 ```
 
-The answer is printed to standard output. A status line goes to standard error:
+The answer is printed to standard output. In `research` mode the checked result is the report file; the
+printed answer is the model's own short summary of it. A status line goes to standard error:
 
 ```
 [done] 3 model calls, 4 tool calls, 86638 tokens, 0 compactions. Run folder: .../.harness/runs/20261205-150504-explore
@@ -59,7 +60,7 @@ not exist, no model login, a disk error).
 |---|---|---|
 | `--dir PATH` | all | the workspace; default is the current folder |
 | `--model NAME` | all | `claude` (the Claude Code default), a model id, or `fake:script.json` for an offline run (see below) |
-| `--max-turns N` | all | model calls before the run stops; default 50 |
+| `--max-turns N` | all | model calls of the main agent before the run stops; default 50. Each sub-agent has its own limit of 20, and a summary is an extra call |
 | `--max-tokens N` | all | tokens for the whole run, sub-agents included; default 3,000,000 |
 | `--out DIR` | research | the folder that gets `report.md`; default `<dir>/reports/<run>`. It must be new or empty, and neither the workspace nor a folder that holds it: the agent can read and change everything in it |
 | `--read-workspace` | research | let the agent read the files in `--dir`; off by default |

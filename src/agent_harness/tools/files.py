@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shutil
@@ -45,6 +46,10 @@ def _replace(full: Path, data: bytes) -> None:
             f.write(data)
         if full.exists():
             shutil.copymode(full, tmp)
+        else:   # a new file gets what any program would give it, not the private mode of a temp file
+            mask = os.umask(0)
+            os.umask(mask)
+            tmp.chmod(0o666 & ~mask)
         os.replace(tmp, full)
     finally:
         tmp.unlink(missing_ok=True)
@@ -123,10 +128,13 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
     if not os.path.lexists(start):
         raise ToolError(f"no such file or folder: {ctx.workspace.show(start)}")
     glob = a.get("glob", "")
+    if glob and (glob.startswith(("/", "~")) or ".." in Path(glob).parts or not glob.strip("/")):
+        raise ToolError(f"the glob must be relative and without '..': {glob}")
     files = [start] if start.is_file() else _walk(start)
+    base = start if start.is_dir() else start.parent
     hits: list[str] = []
     for f in files:
-        if glob and not f.match(glob):
+        if glob and not _glob_match(f.relative_to(base).as_posix() if _under(f, base) else f.name, glob):
             continue
         try:
             st = f.lstat()
@@ -144,6 +152,20 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
                 if len(hits) > MAX_MATCHES:
                     return "\n".join(hits[:MAX_MATCHES]) + f"\n[more than {MAX_MATCHES} matches; narrow the pattern, path or glob]"
     return "\n".join(hits) if hits else "no matches"
+
+
+def _under(path: Path, base: Path) -> bool:
+    return path == base or base in path.parents
+
+
+def _glob_match(rel: str, glob: str) -> bool:
+    """Does the path (relative to where the search starts) match? A glob without '/' is compared with
+    the file name; with '/', with the whole path, and '**/' stands for any number of folders."""
+    if "/" not in glob:
+        return fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], glob)
+    rx = "".join("(?:.*/)?" if part == "**/" else "[^/]*" if part == "*" else "[^/]" if part == "?" else re.escape(part)
+                 for part in re.split(r"(\*\*/|\*|\?)", glob))
+    return re.fullmatch(rx, rel) is not None
 
 
 def _must_be_current(ctx: Context, full: Path, shown: str) -> None:

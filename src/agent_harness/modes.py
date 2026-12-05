@@ -62,7 +62,7 @@ class Mode:
 _SEG = r"(?:[\w.@+-]|\[[\w.@+-]*\]|\([\w.@+-]*\))+"   # one part of a path; [id] and (group) as some frameworks name folders
 _REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG}):(\d+)(?:-(\d+))?")
 _PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
-_URL = re.compile(r"https?://[!#-&(-;=?-Z_a-z~]+")   # printable ASCII that can be in a URL; typographic punctuation ends it
+_URL = re.compile(r"https?://[!#-&(-;=?-Z_a-z~]+", re.IGNORECASE)   # printable ASCII that can be in a URL; typographic punctuation ends it
 
 
 _TEXT_ENDS = frozenset(["py", "pyi", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "kt", "kts", "scala", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "swift", "m", "mm", "sh", "bash", "zsh", "ps1", "sql", "html", "htm", "css", "scss", "vue", "svelte", "md", "rst", "txt", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "lock", "gradle", "tf", "proto", "graphql", "ipynb", "csv", "tsv", "env", "dockerfile", "mk", "cmake"])
@@ -218,8 +218,14 @@ def split_report(report: str) -> tuple[list[str], list[list[str]]]:
             if body:
                 blocks[-1].append(body)
             found = urls(without_code_spans(body))
-            if found and re.fullmatch(r"[\s.,;:)\]*_]*", body[body.rfind(found[-1]) + len(found[-1]):]):
-                open_block = False   # the source, with nothing but punctuation after it, closes the quote
+            if found:
+                at = body.rfind(found[-1])
+                before, after = body[:at].rstrip(), body[at + len(found[-1]):]
+                # The source, with nothing but punctuation after it, closes the quote. A URL in angle brackets
+                # is the source only right after the closing quotation mark; elsewhere it is a link of the page.
+                if re.fullmatch(r"[\s.,;:)\]*_]*", after) or (
+                        re.fullmatch(r">[\s.,;:)\]*_]*", after) and before.endswith("<") and before[:-1].rstrip().endswith(('"', "\u201d"))):
+                    open_block = False
         else:
             open_block = False
             plain.append(line)
@@ -270,20 +276,23 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
     problems = [f"Cited in the report but never fetched in this run: {u} (fetch it and check the claim, or remove the claim)"
                 for u in cited if norm_url(u) not in ctx.fetched]
     backed: set[str] = set()
+    flagged: set[str] = set()
     for quote, url in pairs:
         key = norm_url(url)
         page = ctx.pages.get(key)
         if page is None:
             continue  # reported above as never fetched
         if len(quote) < MIN_QUOTE:
+            flagged.add(key)
             problems.append(f'The quote "{quote}" for {url} is too short to check (under {MIN_QUOTE} characters). Quote a full sentence.')
         elif quote not in fold(page):
+            flagged.add(key)
             problems.append(f'The quote "{quote[:200]}" is not on the page {url}. Copy the sentence exactly from the fetched text, or remove the claim.')
         else:
             backed.add(key)
     for u in cited:
         key = norm_url(u)
-        if key in ctx.fetched and key not in backed and not any(u in p for p in problems):
+        if key in ctx.fetched and key not in backed and key not in flagged:
             problems.append(f"{u} has no word-for-word quote in the report. Add a quote line for it: > \"sentence copied from the page\" ({u})")
     return problems
 

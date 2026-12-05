@@ -46,9 +46,12 @@ def norm_url(url: str) -> str:
     except ValueError:
         return url.strip()
     host = (p.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"   # an IPv6 address keeps its brackets, or its last part would read as a port
     return urllib.parse.urlunsplit((p.scheme.lower(), host + port, p.path.rstrip("/") or "/", p.query, ""))
 
 
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")   # the well-known prefix; other NAT64 prefixes are not global and are refused as such
 
 
@@ -63,6 +66,8 @@ def _public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
             inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
         if inner is not None:
             return _public(inner)
+    if isinstance(ip, ipaddress.IPv6Address) and (ip.is_site_local or ip in _LOCAL_NAT64):
+        return False   # not marked private by every Python version
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 

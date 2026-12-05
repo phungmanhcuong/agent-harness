@@ -75,9 +75,13 @@ class Workspace:
         r = _as_on_disk(r)
 
         def real(x: Path | str) -> Path:
-            p = _resolve(Path(x))
             # Spelled as on disk; a folder that does not exist yet takes the spelling of the part that does.
-            return _as_on_disk(p) if p.exists() else (r / p.relative_to(_resolve(r)) if _inside(p, _resolve(r)) else p)
+            p = _resolve(Path(x))
+            missing: list[str] = []
+            while not p.exists() and p != p.parent:
+                missing.insert(0, p.name)
+                p = p.parent
+            return _as_on_disk(p).joinpath(*missing)
 
         rd = real(run_dir) if run_dir else r / ".harness" / "runs" / "run"
         rr = None if read_roots is None else tuple(real(x) for x in read_roots)

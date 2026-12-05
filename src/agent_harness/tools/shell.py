@@ -136,6 +136,7 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         # folders. The keychain is closed as well.
         rules += [
             "(deny lsopen)", "(deny job-creation)", "(deny appleevent-send)", "(deny user-preference-write)",
+            "(deny signal)", "(allow signal (target same-sandbox))",   # it may stop its own children, nobody else's
             '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.open")'
             ' (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))',
         ]
