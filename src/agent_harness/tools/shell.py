@@ -54,7 +54,7 @@ def sandbox_kind() -> str:
     if not name or not shutil.which(name):
         return ""
     try:
-        ok = subprocess.run(argv, capture_output=True, timeout=10, check=False).returncode == 0  # noqa: S603
+        ok = subprocess.run(argv, capture_output=True, timeout=10, check=False).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         ok = False
     return name if ok else ""
