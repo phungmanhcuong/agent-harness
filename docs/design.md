@@ -58,7 +58,9 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
   complete agent of its own; here it is used as a plain model call: its built-in tools are off, no settings or
   project files are loaded, and it answers once. Tool calls come back as structured output
   (`{text, tool_calls: [{name, args}]}`); in a test call this gave one clean turn with two tool calls in 7
-  seconds. The conversation is sent as a JSON list on every call, so text inside a tool result cannot pose as a
+  seconds. The model has to be told plainly that the harness's tools are not its own: in the first live research
+  run it tried to call `web_fetch` directly, got "No such tool available" from the SDK, and reported that it had
+  no tools. The harness did not accept that as done; the instructions now say how tools are asked for. The conversation is sent as a JSON list on every call, so text inside a tool result cannot pose as a
   turn of the conversation.
 - **Cost of this choice:** the whole conversation is sent again on every call and nothing is streamed. A client
   for the Messages API with native tool calls and prompt caching would be cheaper for long runs; it fits behind
@@ -79,8 +81,8 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
 | `edit` | write | exact text, must match once; the file must have been read in this run and not changed since |
 | `write` | write | new file, or a file read in this run |
 | `shell` | shell | `code` mode only; sandboxed; 120 s default, 600 s at most; output cut at 30,000 characters |
-| `web_search` | web | `research` mode only; 10 results |
-| `web_fetch` | web | `research` mode only; page as text, 20,000 characters per call |
+| `web_search` | web | `research` mode only; 10 results with their snippets |
+| `web_fetch` | web | `research` mode only; page as text, 16,000 characters per call, or with `find` only the parts around a phrase |
 | `spawn` | spawn | a sub-agent |
 
 - **Edit is exact text replacement**, as in 6 surveyed harnesses. A patch format (codex) needs a parser and a
@@ -133,6 +135,12 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 same check, ignores proxy settings, and connects to exactly the address it checked. The last point closes DNS
 rebinding: a name that answers with a public address for the check and a local one for the fetch. The TLS
 certificate is still checked against the host name. The text of every fetched page is kept in the run folder.
+
+`web_search` reads a public HTML results page (DuckDuckGo's "lite" page), because that needs no key. It is the
+weakest part: the page can change, and when it answers with a human check the tool says so and does not try to
+get around it. In the first live run the search page in use then returned such a check on every query, and the
+model, given a 400,000-character RFC, had to guess where to read. Two changes came from that run: the other
+results page, and the `find` argument of `web_fetch`, which returns the parts of a page around a phrase.
 
 ## Keeping the conversation inside the window
 
@@ -206,4 +214,4 @@ changed. Fetched pages and their text are remembered. Turn and token limits star
 Approval prompts; streaming; a terminal interface; native tool calling and prompt caching; other model
 providers; MCP; a plan or to-do tool; background commands; images; Windows (no sandbox there, so no shell);
 a search provider with an API (the built-in search reads a public HTML results page and will break when that
-page changes).
+page changes); a symbol index or repository map for `explore` (it has list, search and read only).
