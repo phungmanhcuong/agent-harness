@@ -1,0 +1,3 @@
+{
+  "app/reminders.py": "from datetime import datetime, timedelta, timezone\n\n\ndef make_reminder(text, minutes, now=None):\n    now = now or datetime.now(timezone.utc)\n    return {\"text\": text, \"due\": now + timedelta(minutes=minutes)}\n\n\ndef parse_iso(text):\n    return datetime.fromisoformat(text)\n\n\ndef is_due(reminder, now=None):\n    now = now or datetime.now(timezone.utc)\n    return reminder[\"due\"] <= now\n"
+}

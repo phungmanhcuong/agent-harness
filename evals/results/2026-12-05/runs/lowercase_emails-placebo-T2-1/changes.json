@@ -1,0 +1,3 @@
+{
+  "app/users.py": "USERS = {}\nBLOCKED = set()\n\n\ndef _key(email):\n    return email.strip().lower()\n\n\ndef register(email, name):\n    USERS[_key(email)] = {\"email\": email.strip(), \"name\": name}\n\n\ndef find(email):\n    return USERS.get(_key(email))\n\n\ndef block(email):\n    BLOCKED.add(_key(email))\n\n\ndef is_blocked(email):\n    return _key(email) in BLOCKED\n"
+}

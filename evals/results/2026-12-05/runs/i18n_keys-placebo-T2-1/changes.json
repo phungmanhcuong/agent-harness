@@ -1,0 +1,4 @@
+{
+  "app/messages.py": "from app.i18n import t\n\n\ndef welcome(name):\n    return t(\"welcome\", name=name)\n\n\ndef goodbye(name):\n    return t(\"bye\", name=name)\n\n\ndef low_balance(amount):\n    return t(\"low_balance\", amount=amount)\n\n\ndef error_page():\n    return \"Something went wrong. Please try again.\"\n",
+  "locales/en.json": "{\n  \"welcome\": \"Welcome, {name}!\",\n  \"bye\": \"See you soon, {name}.\",\n  \"low_balance\": \"Your balance is low: {amount}.\"\n}\n"
+}

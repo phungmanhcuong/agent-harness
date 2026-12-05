@@ -1,0 +1,4 @@
+{
+  "CHANGES.md": "# Changes\n\n## Unreleased\n\n- Added `title_case`.\n- Added `slugify`.\n\n## 1.2.0\n\n- Added `truncate`.\n",
+  "app/text.py": "import re\n\n\ndef slugify(text):\n    \"\"\"'Hello, World!' -> 'hello-world'.\"\"\"\n    return \"-\".join(re.findall(r\"[a-z0-9]+\", text.lower()))\n\n\ndef title_case(text):\n    \"\"\"'hELLO wORLD' -> 'Hello World'.\"\"\"\n    return re.sub(r\"\\S+\", lambda m: m.group()[:1].upper() + m.group()[1:].lower(), text)\n\n\ndef truncate(text, n):\n    \"\"\"At most n characters; a text that was cut ends with '…'.\"\"\"\n    if len(text) <= n:\n        return text\n    return text[:n] + \"…\"\n"
+}

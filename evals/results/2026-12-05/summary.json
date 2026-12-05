@@ -1,0 +1,119 @@
+{
+  "projects": [
+    {
+      "project": "shop_cents",
+      "test_without": 1.0,
+      "test_with": 1.0,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "models_gen",
+      "test_without": 1.0,
+      "test_with": 1.0,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "changelog",
+      "test_without": 0.0,
+      "test_with": 0.0,
+      "test_placebo": 0.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "utc_times",
+      "test_without": 1.0,
+      "test_with": 0.5,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "sorted_ids",
+      "test_without": 0.0,
+      "test_with": 0.0,
+      "test_placebo": 0.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "i18n_keys",
+      "test_without": 1.0,
+      "test_with": 1.0,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "registry",
+      "test_without": 1.0,
+      "test_with": 0.5,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "no_mutation",
+      "test_without": 1.0,
+      "test_with": 1.0,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "lowercase_emails",
+      "test_without": 1.0,
+      "test_with": 1.0,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    },
+    {
+      "project": "audit_log",
+      "test_without": 1.0,
+      "test_with": 1.0,
+      "test_placebo": 1.0,
+      "control_without": 1.0,
+      "control_with": 1.0
+    }
+  ],
+  "differences": [
+    0.0,
+    0.0,
+    0.0,
+    -0.5,
+    0.0,
+    0.0,
+    -0.5,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "mean_difference": -0.1,
+  "p": 0.5,
+  "versus_placebo": [
+    0.0,
+    0.0,
+    0.0,
+    -0.5,
+    0.0,
+    0.0,
+    -0.5,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "mean_versus_placebo": -0.1,
+  "p_placebo": 0.5,
+  "control_hurt": 0,
+  "control_helped": 0,
+  "harm": false,
+  "verdict": "no clear effect",
+  "runs_counted": 100,
+  "attempts": 100,
+  "reruns": 0
+}

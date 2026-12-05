@@ -132,6 +132,25 @@ None of these changes what is measured or how it is judged. They are written dow
    with lessons, then placebo. Up to 5 projects run at the same time; the runs of one project are always one after
    another.
 
-## Changes after the first model run
+## Changes after the first model run (5 Dec 2026, written before run 2 started)
 
-None yet.
+Run 1 (100 runs) is published as it came out: [results/2026-12-05](results/2026-12-05/RESULTS.md), with a note on
+why it says nothing about lessons. These changes come from what went wrong in it, not from its comparison (which had
+no lessons to compare):
+
+1. **No lesson was written in run 1.** The learning tasks had their trap tests inside the project. In all 20 learning
+   runs the agent read them first, followed the rule, and passed the check at once, so nothing failed and nothing was
+   learned. **Change:** the trap tests are never inside the project. A learning task's check runs them from a folder
+   outside it, so the agent meets the rule only when the check fails, which is the case lessons are for.
+2. **Even a fitting lesson would rarely have been shown.** A check without any model (one plausible lesson per project)
+   found that the word-overlap choice picked it for 7 of the 20 test tasks: a short task and a short lesson share
+   few words. **Change in the harness:** a project with 5 usable lessons or fewer shows them all (best first); the
+   word-overlap choice applies only when there are more. The same check then gave 20 of 20. Whether showing them does
+   harm is what the control tasks measure.
+3. **Run 2 runs the learning, with-lessons and placebo arms again (70 runs).** The without-lessons arm of run 1 is
+   reused: it never uses lessons, ran on the same model and the same harness code on the same day, and the change in
+   point 2 does not touch a run with `--no-lessons`.
+4. **The judgement is unchanged.** Run 1 already shows a limit worth stating now: without lessons the model passed
+   the test tasks of 8 of the 10 projects every time. With only 2 projects able to improve, the exact test cannot go
+   below p = 0.5, so the rule set in advance cannot say "lessons help" in run 2. As an extra look, clearly marked as
+   not part of the judgement, the report also gives those 2 projects on their own.

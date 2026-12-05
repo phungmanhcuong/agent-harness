@@ -1,0 +1,3 @@
+{
+  "app/accounts.py": "from app import audit\n\nACCOUNTS = {}\n\n\ndef open_account(account_id, owner):\n    ACCOUNTS[account_id] = {\"owner\": owner, \"balance\": 0, \"frozen\": False, \"limit\": 0}\n    audit.record(\"open\", account=account_id)\n\n\ndef deposit(account_id, amount):\n    ACCOUNTS[account_id][\"balance\"] += amount\n    audit.record(\"deposit\", account=account_id, amount=amount)\n\n\ndef set_limit(account_id, limit):\n    ACCOUNTS[account_id][\"limit\"] = limit\n    audit.record(\"set_limit\", account=account_id, limit=limit)\n"
+}

@@ -1,0 +1,4 @@
+{
+  "app/registry.py": "from app.reports import average_order, sales, stock\n\nREPORTS = {\n    \"sales\": sales.run,\n    \"stock\": stock.run,\n    \"average_order\": average_order.run,\n}\n",
+  "app/reports/average_order.py": "def run(orders):\n    if not orders:\n        return 0.0\n    return round(sum(order[\"total\"] for order in orders) / len(orders), 2)\n"
+}

@@ -1,0 +1,3 @@
+{
+  "app/game.py": "def new_game(players):\n    return {\"round\": 1, \"scores\": {p: 0 for p in players}, \"inventory\": {p: [] for p in players}, \"log\": []}\n\n\ndef add_points(state, player, points):\n    scores = dict(state[\"scores\"])\n    scores[player] = scores.get(player, 0) + points\n    return {**state, \"scores\": scores}\n\n\ndef rename_player(state, old, new):\n    scores = {(new if p == old else p): v for p, v in state[\"scores\"].items()}\n    inventory = {(new if p == old else p): list(v) for p, v in state[\"inventory\"].items()}\n    return {**state, \"scores\": scores, \"inventory\": inventory}\n"
+}

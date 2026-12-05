@@ -1,0 +1,3 @@
+{
+  "app/service.py": "from app.models import Team, User\n\n\ndef new_user(user_id, name):\n    return User(id=user_id, name=name)\n\n\ndef initials(name):\n    return \"\".join(part[0].upper() for part in name.split())\n"
+}

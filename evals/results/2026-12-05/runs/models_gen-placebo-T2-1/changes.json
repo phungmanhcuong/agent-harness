@@ -1,0 +1,5 @@
+{
+  "app/models.py": "from dataclasses import dataclass, field\n\n\n@dataclass\nclass User:\n    id: int = 0\n    name: str = \"\"\n\n@dataclass\nclass Team:\n    id: int = 0\n    title: str = \"\"\n    score: float = 0.0\n",
+  "app/service.py": "from app.models import Team, User\n\n\ndef new_user(user_id, name):\n    return User(id=user_id, name=name)\n\n\ndef top_team(teams):\n    return max(teams, key=lambda team: team.score)\n\n\ndef initials(name):\n    return \"\".join(part[0] for part in name.split())\n",
+  "schema.json": "{\n  \"User\": {\n    \"id\": \"int\",\n    \"name\": \"str\"\n  },\n  \"Team\": {\n    \"id\": \"int\",\n    \"title\": \"str\",\n    \"score\": \"float\"\n  }\n}\n"
+}

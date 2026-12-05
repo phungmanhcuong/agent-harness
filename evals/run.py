@@ -27,7 +27,7 @@ from typing import Any
 
 from agent_harness.lessons import store_for
 from agent_harness.transcript import load
-from evals.common import PROJECTS, agent_changes, check_command, grade, make_workspace, project, task
+from evals.common import PROJECTS, agent_changes, check_command, grade, make_workspace, project, task, write_hidden
 
 MODEL = "claude-sonnet-5-5"
 MAX_TURNS = 30
@@ -43,6 +43,7 @@ class Runner:
         self.out, self.work, self.model, self.harness = out, work, model, harness
         self.pairs: dict[str, str] = json.loads((Path(__file__).parent / "placebo.json").read_text())["pairs"]
         self.count = 0
+        self.arms = ["without", "with", "placebo"]
 
     def scrub(self, text: str) -> str:
         for real, shown in ((self.work.resolve(), "$WORK"), (self.work, "$WORK"), (Path.home().resolve(), "~"), (Path.home(), "~")):
@@ -73,8 +74,11 @@ class Runner:
         for attempt in (1, 2, 3):
             ws = self.workspace(name)
             make_workspace(ws, p, t)
+            hidden = self.work / "hidden" / name / tid   # outside the project: the agent meets these only when the check fails
+            if t["kind"] == "learn":
+                write_hidden(hidden, t)
             home = self.home_for(name, arm, tid)
-            argv = [str(self.harness), "code", t["text"], "--dir", str(ws), "--check", check_command(p, t), "--model", self.model,
+            argv = [str(self.harness), "code", t["text"], "--dir", str(ws), "--check", check_command(p, t, hidden), "--model", self.model,
                     "--max-turns", str(MAX_TURNS), "--yes", "--quiet", *FLAGS[arm]]
             started = time.time()
             try:
@@ -137,7 +141,7 @@ class Runner:
         (self.out / "lessons" / f"{name}.jsonl").write_text(self.scrub(self.frozen(name).read_text()))
 
     def test(self, name: str) -> None:
-        for arm in ("without", "with", "placebo"):
+        for arm in self.arms:
             for tid in ARMS[arm]:
                 self.one(name, arm, tid)
 
@@ -164,6 +168,7 @@ def main(argv: list[str]) -> int:
     a.add_argument("--projects", default=",".join(PROJECTS))
     a.add_argument("--workers", type=int, default=5)
     a.add_argument("--model", default=MODEL)
+    a.add_argument("--arms", default="learn,without,with,placebo", help="which arms to run (run 2 reuses run 1's without arm)")
     args = a.parse_args(argv)
     out, work = Path(args.out), Path(args.work)
     out.mkdir(parents=True, exist_ok=True)
@@ -172,10 +177,14 @@ def main(argv: list[str]) -> int:
     runner = Runner(out, work, args.model, Path(sys.executable).parent / "harness")
     (out / "settings.json").write_text(json.dumps({**versions(args.model), "projects": names, "started": time.strftime("%Y-%m-%d %H:%M")},
                                                   indent=2) + "\n")
-    with ThreadPoolExecutor(args.workers) as pool:
-        list(pool.map(runner.learn, names))
-    with ThreadPoolExecutor(args.workers) as pool:
-        list(pool.map(runner.test, names))
+    arms = [x for x in args.arms.split(",") if x]
+    runner.arms = [x for x in ("without", "with", "placebo") if x in arms]
+    if "learn" in arms:
+        with ThreadPoolExecutor(args.workers) as pool:
+            list(pool.map(runner.learn, names))
+    if runner.arms:
+        with ThreadPoolExecutor(args.workers) as pool:
+            list(pool.map(runner.test, names))
     print(f"harness runs made: {runner.count}")
     return 0
 

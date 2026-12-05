@@ -42,6 +42,16 @@ class Model:
         return self.inner.complete(system, messages, tools)
 
 
+FILLERS = ["Release notes are written in Dutch.", "The nightly job starts at two in the morning.", "Invoices use the euro sign.",
+           "The staging server is called orchid.", "Logs are kept for ninety days."]
+
+
+def fill(ws: Path, mode: str = "explore") -> None:
+    """Five lessons that fit no task here: with more than five lessons, only the ones that fit the task are shown."""
+    for text in FILLERS:
+        store_for(ws).add({"mode": mode, "text": text, "kind": "person", "trust": "person", "evidence": {}})
+
+
 def explore_fix(ws: Path) -> list:
     return [calls(call("search", pattern="def parse_config")), "It is at src/app.py:99.", "It is at src/app.py:4."]
 
@@ -138,6 +148,7 @@ def test_a_later_run_gets_fitting_lessons_as_notes(ws: Path) -> None:
                "evidence": {"problem": "x"}})
     store.add({"mode": "code", "text": "parse_config must keep returning a str.", "kind": "person", "trust": "person",
                "evidence": {"problem": "y"}})
+    fill(ws)
     m = Model(["It is at src/app.py:4."])
     events: list[dict[str, Any]] = []
     Agent(m, ws, Config(), listeners=[lambda lb, row: events.append(row)]).run("Where is parse_config defined?")
@@ -151,9 +162,20 @@ def test_a_later_run_gets_fitting_lessons_as_notes(ws: Path) -> None:
 
 def test_nothing_fits_means_no_notes(ws: Path) -> None:
     store_for(ws).add({"mode": "explore", "text": "The billing module rounds half up.", "kind": "person", "trust": "person", "evidence": {}})
+    fill(ws)
     m = Model(["It is at src/app.py:4."])
     Agent(m, ws, Config()).run("Where is parse_config defined?")
     assert "Notes from earlier runs" not in m.systems[0]
+
+
+def test_a_project_with_few_lessons_shows_them_all(ws: Path) -> None:
+    """Word overlap between a short task and a short lesson is too weak to decide: a check without any model found it
+    missed most lessons that fit. So with five lessons or fewer, all are shown, best first."""
+    store_for(ws).add({"mode": "explore", "text": "Money amounts are whole cents.", "kind": "person", "trust": "person", "evidence": {}})
+    store_for(ws).add({"mode": "explore", "text": "The billing module rounds half up.", "kind": "person", "trust": "person", "evidence": {}})
+    m = Model(["It is at src/app.py:4."])
+    Agent(m, ws, Config()).run("Where is parse_config defined?")
+    assert "whole cents" in m.systems[0] and "rounds half up" in m.systems[0]
 
 
 def test_lessons_from_outside_text_wait_for_approval(ws: Path) -> None:
@@ -376,6 +398,7 @@ def test_file_names_with_several_dots_or_no_extension_are_seen() -> None:
 def test_test_output_words_do_not_make_a_lesson_fit(ws: Path) -> None:
     store_for(ws).add({"mode": "explore", "text": "Run alembic upgrade head before the migrations.", "kind": "person",
                        "trust": "person", "evidence": {"problem": "pytest failed: error, assert in main, traceback"}})
+    fill(ws)
     m = Model(["It is at src/app.py:4."])
     Agent(m, ws, Config()).run("Fix the error in main where pytest failed.")
     assert "alembic" not in m.systems[0]
@@ -450,6 +473,7 @@ def test_a_shared_file_extension_does_not_make_a_lesson_fit(ws: Path) -> None:
     store_for(ws).add({"mode": "explore", "text": "Always format billing.py", "kind": "person", "trust": "person",
                        "evidence": {}})
     (ws / "billing.py").write_text("x = 1\n")
+    fill(ws)
     m = Model(["It is at src/app.py:4."])
     Agent(m, ws, Config()).run("Fix auth.py")
     assert "billing" not in m.systems[0]

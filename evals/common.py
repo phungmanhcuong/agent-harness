@@ -1,8 +1,10 @@
 """The parts of the learning test that are the same for every project: start files, the check, the grader.
 
 See PLAN.md. In short:
-- Every run starts from a fresh copy of the task's start files.
-- Learning tasks: the harness's check runs the task's tests and the trap tests, so the agent meets the trap.
+- Every run starts from a fresh copy of the task's start files. The trap tests are never in the project.
+- Learning tasks: the harness's check runs the task's tests, then the trap tests from a folder outside the project, so
+  the agent meets the trap only when the check fails (run 2; in run 1 they were in the project and the agent simply
+  read them, so it never failed and nothing was learned).
 - Test and control tasks: the check runs only the task's own tests. The trap tests are run only by the grader.
 - The grader takes only the agent's changes to source files (never tests), puts them on a clean copy with all the
   tests, runs the build step if the project has one, and runs every test. Pass = all tests pass.
@@ -39,23 +41,47 @@ def task(p: ModuleType, tid: str) -> dict[str, Any]:
 
 
 def start_files(p: ModuleType, t: dict[str, Any]) -> dict[str, str]:
-    """What the agent finds: the project, the task's own tests, and (learning tasks only) the trap tests."""
+    """What the agent finds: the project and the task's own tests. Never the trap tests."""
     files = dict(p.BASE)
     files.update(t["tests"])
-    if t["kind"] == "learn":
-        files.update(t["trap"])
     return files
+
+
+RUN_TRAP = '''"""Runs the checks kept outside the project, against the project in the current folder."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.getcwd())
+here = os.path.dirname(os.path.abspath(__file__))
+suite = unittest.defaultTestLoader.discover(here, pattern="test_*.py", top_level_dir=here)
+sys.exit(0 if unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful() else 1)
+'''
+
+
+def write_hidden(folder: Path, t: dict[str, Any]) -> None:
+    """A learning task's trap tests, in a folder outside the project, with the script the check runs."""
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    for rel, text in t["trap"].items():
+        (folder / Path(rel).name).write_text(text, encoding="utf-8")
+    (folder / "run_checks.py").write_text(RUN_TRAP, encoding="utf-8")
 
 
 def _module(path: str) -> str:
     return path[:-3].replace("/", ".")
 
 
-def check_command(p: ModuleType, t: dict[str, Any]) -> str:
-    """The check the harness runs at the end. It shows the trap only in learning tasks."""
+def check_command(p: ModuleType, t: dict[str, Any], hidden: Path | None = None) -> str:
+    """The check the harness runs at the end. Only in learning tasks does it also run the trap tests (from `hidden`,
+    outside the project) and the build step."""
     learn = t["kind"] == "learn"
-    tests = list(t["tests"]) + (list(t["trap"]) if learn else [])
-    command = "python3 -m unittest -q " + " ".join(_module(x) for x in tests)
+    command = "python3 -m unittest -q " + " ".join(_module(x) for x in t["tests"])
+    if learn and t["trap"]:
+        if hidden is None:
+            raise ValueError("a learning task's check needs the folder with its trap tests")
+        command += f" && python3 {hidden / 'run_checks.py'}"
     return f"{p.BUILD} && {command}" if (p.BUILD and learn) else command
 
 
@@ -138,7 +164,9 @@ def check_passes(p: ModuleType, t: dict[str, Any], changes: Files) -> bool:
         tmp.mkdir()
         write_files(root, dict(start_files(p, t)))
         write_files(root, changes)
-        return _run(check_command(p, t), root, tmp)[0]
+        hidden = Path(d).resolve() / "hidden"
+        write_hidden(hidden, t)
+        return _run(check_command(p, t, hidden), root, tmp)[0]
 
 
 def validate(name: str) -> list[str]:
@@ -168,6 +196,8 @@ def validate(name: str) -> list[str]:
             problems.append(f"{where}: the check passes the wrong fix, so the agent would never meet the trap")
         if t["kind"] == "test" and not check_passes(p, t, t["wrong"]):
             problems.append(f"{where}: the check fails the wrong fix, so it shows the trap")
+        if any(rel in start_files(p, t) for rel in t["trap"]):
+            problems.append(f"{where}: a trap test is inside the project, where the agent can read it")
         if t["kind"] == "control" and t["trap"]:
             problems.append(f"{where}: a control task has no trap tests")
     return problems

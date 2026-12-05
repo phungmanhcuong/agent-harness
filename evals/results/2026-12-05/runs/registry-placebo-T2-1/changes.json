@@ -1,0 +1,4 @@
+{
+  "app/registry.py": "from app.reports import late, sales, stock\n\nREPORTS = {\n    \"late\": late.run,\n    \"sales\": sales.run,\n    \"stock\": stock.run,\n}\n",
+  "app/reports/late.py": "def run(orders):\n    return [order[\"id\"] for order in orders if order[\"late\"] is True]\n"
+}

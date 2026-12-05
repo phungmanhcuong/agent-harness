@@ -10,8 +10,8 @@ The rules (design: docs/learning.md, each one tested in tests/test_lessons.py):
 - Only a lesson written from the person's own words is used without approval. Every other lesson was written partly
   from text the project or the web can steer (command output, file contents, the model's answers), so a person must
   approve it first.
-- A lesson is used only when it fits the task (word overlap above a threshold), at most 5 and 1,500 characters, and it
-  is given to the model as a note that may be wrong. Its evidence is shown too, but only for the person's own lessons
+- A project with 5 usable lessons or fewer shows them all; with more, only the 5 that fit the task best (word overlap
+  above a threshold); at most 1,500 characters. They are given to the model as notes that may be wrong. Its evidence is shown too, but only for the person's own lessons
   and only when it passes the same filter: evidence from outside text never reaches the prompt.
 - Counts are kept per run (a resumed run counts once, with its last result). A lesson whose runs fail clearly more
   often than runs of the same mode without it, or that failed 3 runs in a row when there is nothing to compare with,
@@ -367,12 +367,16 @@ class LessonStore:
 
         q = vec(query)
         qn = math.sqrt(sum(c * c for c in q.values())) or 1.0
+        # With five lessons or fewer, all are shown, best first: word overlap between a short task and a short lesson
+        # is too weak to decide (a check without any model found it missed most lessons that fit). With more, only
+        # the ones that fit the task.
+        few = len(candidates) <= MAX_USED
         scored = []
         for x, d in zip(candidates, docs, strict=True):
             v = vec(d)
             vn = math.sqrt(sum(c * c for c in v.values())) or 1.0
             score = sum(q[w] * v.get(w, 0.0) for w in q) / (qn * vn)
-            if score >= MIN_SCORE:
+            if few or score >= MIN_SCORE:
                 scored.append((score, x))
         scored.sort(key=lambda s: -s[0])
         out, used = [], 0

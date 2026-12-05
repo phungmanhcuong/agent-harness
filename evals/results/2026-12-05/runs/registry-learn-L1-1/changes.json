@@ -1,0 +1,4 @@
+{
+  "app/registry.py": "from app.reports import returns, sales, stock\n\nREPORTS = {\n    \"sales\": sales.run,\n    \"stock\": stock.run,\n    \"returns\": returns.run,\n}\n",
+  "app/reports/returns.py": "def run(orders):\n    return sum(1 for order in orders if order[\"returned\"] is True)\n"
+}

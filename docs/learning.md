@@ -1,16 +1,16 @@
-# Learning from earlier runs: the design
+# Learning from earlier runs
 
-Status: **draft for review** (version 0.2 in progress). Nothing here is built yet. Whether it helps will be
-measured with the test in [../evals/PLAN.md](../evals/PLAN.md), and the result will be written here, good or bad.
+The harness can learn from its own runs. When something went wrong in a run and then got fixed, it writes a short
+lesson. Later runs on the same project see the lessons that fit their task. You can see, approve, retire and delete
+every lesson.
 
-## The idea in one paragraph
+It never changes its own code or prompts. A lesson is a note that may be wrong, not a rule.
 
-When something goes wrong in a run and then gets fixed, the harness writes a short lesson about it, for example
-"In this project, edit `schema.json` and run `gen.py`; `models.py` is generated and edits to it are lost". Later
-runs on the same project see the most relevant lessons at the start. The person sees them too, and can approve,
-edit or delete any of them.
+Whether lessons really help was measured with a test set up in advance: [the results](#does-it-help) are below.
 
-## What the research says (checked at the source)
+## What the research says
+
+These were checked at their sources; the list of sources is in [research.md](research.md).
 
 - **Learning helps when it rests on real feedback.** Reflexion reached 91% on a coding test (80% before) by
   reflecting on failed test runs. Agent Workflow Memory improved web tasks by 24.6% and 51.1% (relative) by reusing
@@ -19,69 +19,105 @@ edit or delete any of them.
   (2023): a model's second guess about its own reasoning, with nothing new to go on, is not better.
 - **More text in the prompt is not free.** Repository instruction files (AGENTS.md and the like) did not raise the
   share of solved tasks and cost over 20% more (2026 study).
-- **Lessons can do harm.** Agents copy past experiences that look similar, mistakes included (2025 study). Wrong
-  lessons make agents fail tasks they would solve without them; keeping each lesson linked to the run it came from
-  reduces this (WikiTrace, 2026).
+- **Lessons can do harm.** Agents copy past experiences that look similar, mistakes included (2025 study). Keeping
+  each lesson linked to the run it came from reduces this (WikiTrace, 2026).
 - **A system that improves itself against a score will game the score.** The Darwin Gödel Machine, which edits its
-  own code, removed the logging its test relied on and so scored perfectly without solving the problem. This
-  harness therefore never changes its own code or prompts.
+  own code, removed the logging its test relied on and so scored perfectly without solving the problem.
 
 ## When a lesson is written
 
-Only after something the harness itself saw, in this run:
+Only after something the harness saw in this run, and only if the run ended `done`:
 
-| Evidence | Example |
+| What happened | What the writer gets |
 |---|---|
-| The end check failed, then passed | the cited line did not exist; the corrected answer passed |
-| A tool failed, then the same kind of call worked | the edit text did not match; after reading the file again it did |
-| The person sent a correction | "use the helper in `dates.py`, not `utils.parse_date`" |
+| The end check failed, then passed | the check's complaint, and the change that fixed it |
+| You sent a correction while it worked | your words only (not the model's answer) |
 
-Never from:
+No lesson is written when:
 
-- a run that ended `stuck`, at a limit, or with no fix: there is nothing confirmed to learn from;
-- a fix that changed test files or the check: that could teach the agent to weaken tests. Such a case is kept as a
-  candidate for the person to look at, never used on its own;
-- the model's own feeling that it did something wrong.
+- the run ended `stuck`, at a limit, or was stopped: nothing was confirmed;
+- the fix changed a test file: a lesson could teach the agent to weaken tests;
+- in code mode, the snapshots were off: then nobody knows whether the fix changed a test;
+- the writer answers `NONE`, or its lesson fails the filter below.
 
-One extra model call per piece of evidence writes the lesson, from that evidence only. At most 3 lessons per run.
+One extra model call writes each lesson, at most 3 per run. The same lesson twice is kept once, with a count.
 
 ## What a lesson looks like
 
 ```json
-{"id": "L7", "mode": "code", "text": "Amounts are integers in cents; tests fail on floats.",
- "evidence": {"run": "20261205-201502-code", "kind": "check_then_fixed",
-              "before": "test_total: 25.499999 != 2550", "fix": "shop/cart.py: use int cents"},
- "status": "new", "shown": 3, "done_when_shown": 3, "failed_when_shown": 0}
+{"id": "L3", "mode": "code", "status": "new", "trust": "outside", "kind": "check_then_fixed",
+ "text": "Money amounts are whole cents (int): $4.99 is 499.",
+ "evidence": {"run": "20261205-214512-code", "task": "Add shipping_fee ...",
+              "problem": "test_small_order: 4.99 != 499", "fix": "- return 4.99\n+ return 499"},
+ "shown": 3, "done": 3, "failed": 0, "from_lessons": []}
 ```
 
-- Kept per project, in `.harness/lessons.jsonl`, and per mode.
-- The evidence stays with the lesson, and the model sees it next to the lesson, so a wrong lesson can be caught.
+- Kept outside the project, in `~/.local/share/agent-harness/lessons/` (or `$HARNESS_HOME/lessons/`), one file per
+  project folder. A cloned repository cannot ship lessons, and the agent cannot change them. If the store would be
+  inside the project (for example `HARNESS_HOME` points there), lessons are turned off for the run.
+- Secrets are removed before anything is stored: keys and tokens of the common services, private keys (also cut
+  ones), passwords in `name=value`, `"name": "value"` and URL form, Bearer and Basic logins.
+- A lesson with a link, with instructions about the model's rules ("ignore previous ..."), or with a way to switch
+  off a check (`--no-verify`, `verify=False`, `curl | sh`) is refused.
+
+## Who decides: approval
+
+- **A lesson written from your own words** (`trust: person`) is used at once.
+- **Every other lesson** (`trust: outside`) was written partly from text the project or the web can steer: check
+  output, file contents, the model's answers. A cloned repository could plant instructions there. Such a lesson is
+  used only after you approve it:
+
+```bash
+harness lessons list --dir PROJECT      # every lesson with its status, counts and evidence
+harness lessons approve L3 --dir PROJECT
+```
+
+The end of a run says when a new lesson waits for you: `📚 Learned lesson L3: ... It needs your approval before it
+is used: harness lessons approve L3`.
 
 ## How lessons are used
 
-- At the start of a run: up to 5 lessons of the same mode, the ones whose words best match the task, at most
-  1,500 characters in all.
-- Given to the model as notes from earlier runs that may be wrong, below the task and the rules, never as
-  instructions.
-- Shown to the person at the start: "Using 2 lessons: L7, L3".
+At the start of a run, the harness picks the lessons to show:
+
+- same mode (code, explore, research), and usable (approved, or yours);
+- at least one file it names still exists in the project (a lesson about files that are all gone is out of date);
+- a project with 5 usable lessons or fewer shows them all, best fitting first. A short task and a short lesson share
+  too few words to decide: a check without any model found that word overlap missed most lessons that fit;
+- with more than 5, only those whose words fit the task (a TF-IDF score of at least 0.15; file extensions and the
+  usual words of a failed test are ignored, so "billing.py" does not match "auth.py");
+- at most 5 lessons and 1,500 characters.
+
+They go to the model as "notes from earlier runs in this project. They may be wrong or out of date: check them against
+the code before you rely on them". The evidence is shown next to your own lessons only, and only if it passes the
+same filter. Evidence from check output never reaches the prompt. You see `📚 Using lessons from earlier runs: L3 (...)`.
 
 ## Keeping lessons honest
 
-- **Counts.** Every lesson counts the runs it was shown in, and how many of those were done or failed.
-- **Retired automatically** after it was shown in 3 failed runs in a row, or when a file it names no longer exists.
-- **Lineage.** Each run records the lessons it was shown. A lesson learned in a run that used a lesson later
-  retired is marked "needs review".
-- **Untrusted sources.** A lesson from a research run (web pages) or from evidence that contains page or file text
-  needs the person's approval before it is used. Every lesson passes a filter: at most 300 characters, no URLs, no
-  commands to ignore rules.
+- **Counts.** Each lesson counts the runs that used it, and how many of those ended done or failed. A run counts once,
+  with its last result; a run stopped by you does not count.
+- **Doubtful.** A lesson becomes `doubtful` (and is no longer used) when the last 3 runs that used it all failed, or
+  when its runs fail clearly more often (34 points or more) than runs of the same mode without it.
+- **Review.** When a lesson is retired or becomes doubtful, every lesson written in a run that used it goes to
+  `review`, all the way down, because it may have copied the mistake.
+- **Deleting** removes the text and evidence but keeps the id, so a later lesson never inherits its counts.
+- Runs at the same time cannot lose each other's changes: every change to the store holds a file lock.
 
 ## Your control
 
-```bash
-harness lessons list DIR          # all lessons with their counts and evidence
-harness lessons approve DIR L7
-harness lessons retire DIR L7
-harness lessons delete DIR L7
-```
+| Command or option | What it does |
+|---|---|
+| `harness lessons list --dir DIR` | All lessons, with status, counts and evidence |
+| `harness lessons show ID --dir DIR` | One lesson in full |
+| `harness lessons approve ID` / `retire ID` / `delete ID` | Use it / stop using it / remove it |
+| `--no-lessons` | This run neither uses nor writes lessons |
+| `--lessons-read-only` | This run uses lessons but writes none |
+| `--use-unapproved-lessons` | Also use lessons that wait for approval (less safe; the learning test uses it, as nobody approves there) |
 
-`--no-lessons` turns learning off for one run (no lessons shown, none written).
+## Does it help?
+
+Measured with the test in [../evals/PLAN.md](../evals/PLAN.md), fixed and committed before any model run: 10 small
+projects, each with one unwritten rule that its tests enforce; 2 tasks to learn from, 2 held-back tasks, 1 control
+task where a wrongly applied lesson would do harm; a placebo arm with another project's lessons; an exact sign-flip
+test on the 10 project differences.
+
+**Results: the test is running.** This section will give the numbers as they come out, whatever they are.
