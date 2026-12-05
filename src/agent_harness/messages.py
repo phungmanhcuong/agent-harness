@@ -68,6 +68,7 @@ class Reply:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0   # what the call would cost at API prices, if the model says; 0 if unknown
+    model: str = ""         # the model that answered, if the model says (it can differ from the one asked for)
 
 
 @dataclass

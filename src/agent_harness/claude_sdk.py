@@ -110,9 +110,10 @@ class ClaudeSDKModel:
             raise ModelError(f"{type(e).__name__}: {e}") from e
 
     async def _call(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
-        from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
+        from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, query
 
         result: Any = None
+        answered = ""
         # An empty folder of its own: the CLI must not start in the workspace, where a project's own
         # .claude settings, hooks or MCP servers could be picked up.
         with tempfile.TemporaryDirectory(prefix="harness-model-") as empty:
@@ -125,6 +126,8 @@ class ClaudeSDKModel:
             stream = query(prompt=_prompt(messages), options=options)
             try:
                 async for m in stream:
+                    if isinstance(m, AssistantMessage) and m.model:
+                        answered = m.model
                     if isinstance(m, ResultMessage):
                         result = m
             finally:
@@ -145,4 +148,6 @@ class ClaudeSDKModel:
         inp, out = usage_tokens(result.usage)
         # The SDK prices the call at API rates. On a Claude Code subscription that is an estimate, not a bill.
         cost = result.total_cost_usd if isinstance(result.total_cost_usd, (int, float)) and result.total_cost_usd >= 0 else 0.0
-        return Reply(reply.text, reply.tool_calls, inp, out, float(cost))
+        if not answered and isinstance(getattr(result, "model_usage", None), dict) and result.model_usage:
+            answered = ",".join(sorted(result.model_usage))
+        return Reply(reply.text, reply.tool_calls, inp, out, float(cost), answered)

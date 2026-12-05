@@ -154,6 +154,7 @@ class Agent:
         self._allow_all_edits = False
         self._allowed_commands: set[str] = set()
         self._questions = 0
+        self._answered_by = ""
         self._task = ""
         self._check_failures: list[str] = []
         self._person_messages: list[str] = []
@@ -607,6 +608,9 @@ class Agent:
                 if size >= SMALL:
                     self._factor = min(6.0, max(1.0, (reply.input_tokens - self._overhead) / size))
             self._count(reply)
+            if reply.model and reply.model != self._answered_by:   # asked for one model, answered by this one
+                self._answered_by = reply.model
+                self.transcript.event("model_answered", model=reply.model)
             return reply
         assert error is not None
         raise error
