@@ -130,6 +130,7 @@ Rules are enforced in code at three levels. None of them depends on the model ob
    have no sandbox on the host and rely on asking the user or on matching the command text.
 
 **Known limits of these rules.**
+- What a command prints goes to the model, and so to the model's provider, with or without `--net`.
 - Reading is wider than writing in the shell: a command can read most of the home folder. A list of well-known
   secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude` and others) is blocked; a secret stored
   elsewhere is not.
@@ -143,6 +144,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
   the command ends or times out. On Linux it dies with the sandbox; on macOS it stays, still inside the
   sandbox's rules. The tool itself returns in either case.
 - There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
+- On macOS the keychain is closed for commands. Tools that check TLS certificates through the system's own
+  security service (some Rust and Swift programs) therefore fail their HTTPS calls, also with `--net`.
 - The macOS profile starts from "allow" and forbids what is listed above. A profile that starts from "deny" and
   allows only what a build needs would be stronger; it is not built.
 - Without `--net`, macOS closes all networking for a command, `127.0.0.1` and local sockets included, so a test
@@ -219,7 +222,7 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 | Mode | Check | What it does not check |
 |---|---|---|
 | `explore` | Outside code blocks, the answer has at least one `path:line` or `path:line-line`, and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. What counts as a reference: a token whose last part looks like a file name (a known extension, a dot file, `Makefile` and the like), that names an existing file, or whose first folder exists in the workspace; `redis.prod:6379` and `library/python:3` do not count. This is a rule of thumb: a made-up path into a folder that does not exist, with an unknown ending, is not caught. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
-| `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote, `> "sentence" (URL)` on one or more `>` lines in a row (checked as a whole), of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing, typographic quotes, backticks and link marks are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
+| `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote, `> "sentence" (URL)` on one or more `>` lines in a row (checked as a whole), of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing, typographic quotes, backticks and link marks are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. Words after the source on the same line are checked as part of the quote. A URL is read up to the first character that is not plain URL text, so a URL with `[`, `]` or `'` in it is cut there and will be reported as not fetched: write such a URL percent-encoded. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
 | `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests. The harness lists the files changed by `edit` and `write` at the end; changes made by shell commands are not in that list, so the diff is what to read. |
 
 These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the

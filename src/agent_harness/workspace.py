@@ -73,9 +73,15 @@ class Workspace:
         if not r.is_dir():
             raise Denied(f"workspace is not a folder: {root}")
         r = _as_on_disk(r)
-        rd = _resolve(Path(run_dir)) if run_dir else r / ".harness" / "runs" / "run"
-        rr = None if read_roots is None else tuple(_resolve(Path(x)) for x in read_roots)
-        return Workspace(r, tuple(_resolve(Path(w)) for w in write_roots), rd, rr)
+
+        def real(x: Path | str) -> Path:
+            p = _resolve(Path(x))
+            # Spelled as on disk; a folder that does not exist yet takes the spelling of the part that does.
+            return _as_on_disk(p) if p.exists() else (r / p.relative_to(_resolve(r)) if _inside(p, _resolve(r)) else p)
+
+        rd = real(run_dir) if run_dir else r / ".harness" / "runs" / "run"
+        rr = None if read_roots is None else tuple(real(x) for x in read_roots)
+        return Workspace(r, tuple(real(w) for w in write_roots), rd, rr)
 
     def _full(self, path: str) -> Path:
         if "\x00" in path:
@@ -89,7 +95,7 @@ class Workspace:
             return full
         if self.read_roots is not None:
             if not any(_inside(full, r) for r in self.read_roots):
-                where = ", ".join(self.show(r) for r in self.read_roots)
+                where = ", ".join(self.show(r) for r in self.read_roots) or "only the run's own folder"
                 raise Denied(f"not readable in this mode: {path} (readable: {where})")
         elif not _inside(full, self.root):
             raise Denied(f"outside the workspace: {path}")

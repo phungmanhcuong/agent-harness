@@ -120,7 +120,8 @@ def _explore_check(ctx: Context, answer: str) -> list[str]:
     # A path without a file ending (scripts/build, library/python) counts when the file exists or at least
     # its first folder does: scripts/missing is a wrong reference, library/python:3 is an image name.
     def known(path: str) -> bool:
-        return exists(path) or ("/" in path.strip("./") and not path.startswith("/") and folder(path.lstrip("./").split("/", 1)[0]))
+        parts = [x for x in path.split("/") if x not in ("", ".")]
+        return exists(path) or ".." in parts or (len(parts) > 1 and not path.startswith("/") and folder(parts[0]))
 
     refs = _refs(without_code_blocks(answer), known)   # a path inside a code block is output, not a reference
     if not refs:
@@ -153,16 +154,21 @@ _FENCE = re.compile(r"[ \t>]*(`{3,}|~{3,})(.*)$")   # at any indent: blocks insi
 def without_code_blocks(text: str) -> str:
     """The text without fenced code blocks, as Markdown defines them: a block opens with a line of three
     or more backticks or tildes (after a backtick fence the rest of the line has no backtick, so
-    ```code``` in a sentence opens nothing) and closes with a line of at least as many of the same."""
-    out, fence = [], ""
+    ```code``` in a sentence opens nothing) and closes with a line of at least as many of the same.
+    A block opened inside a quote ('>' lines) ends with the quote at the latest, and a '>' line never
+    closes a block that was opened outside a quote."""
+    out, fence, quoted = [], "", False
     for line in text.splitlines():
+        in_quote = line.lstrip().startswith(">")
+        if fence and quoted and not in_quote:
+            fence = ""   # the quote is over, and so is the block inside it
         m = _FENCE.match(line)
         if not fence:
             if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-                fence = m.group(1)
+                fence, quoted = m.group(1), in_quote
             else:
                 out.append(line)
-        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+        elif m and in_quote == quoted and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
             fence = ""
     return "\n".join(out)
 
@@ -212,8 +218,8 @@ def split_report(report: str) -> tuple[list[str], list[list[str]]]:
             if body:
                 blocks[-1].append(body)
             found = urls(without_code_spans(body))
-            if found and body.rstrip(" .)]*_").endswith(found[-1]):
-                open_block = False   # the source closes the quote; the next '>' line starts a new one
+            if found and re.fullmatch(r"[\s.,;:)\]*_]*", body[body.rfind(found[-1]) + len(found[-1]):]):
+                open_block = False   # the source, with nothing but punctuation after it, closes the quote
         else:
             open_block = False
             plain.append(line)
@@ -236,7 +242,8 @@ def quotes(report: str) -> list[tuple[str, str]]:
         if not links:
             cut = text.rfind(source)
             if cut != -1:
-                text = text[:cut]
+                # Words after the source are part of what is checked: nothing may ride along unverified.
+                text = text[:cut] + " " + text[cut + len(source):]
         out.append((fold(text).strip(" \"'()[]<>-:;,."), source))
     return out
 

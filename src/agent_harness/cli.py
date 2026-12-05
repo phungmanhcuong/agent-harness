@@ -106,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 taken.append("workspace readable")
             if config.mode == "research":
                 taken.append(f"report folder {config.report_dir}")
+            taken += [f"{k}={getattr(config, k)}" for k in ("max_turns", "max_tokens", "window", "check_rounds")]
             print(f"Resuming with the settings of the record: {', '.join(taken)}. Only resume a run folder you trust.", file=sys.stderr)
             result = agent.resume_run()
         else:

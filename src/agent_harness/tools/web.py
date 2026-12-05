@@ -73,7 +73,7 @@ def check_url(url: str, allow_private: bool = False) -> str:
         p = urllib.parse.urlsplit(url)
         port = p.port
     except ValueError as e:
-        raise ToolError(f"not a valid URL: {_short(url)} ({e})") from e
+        raise ToolError(f"not a valid URL: {_short(url)} ({_short(e, 100)})") from e
     if p.scheme not in ("http", "https") or not p.hostname:
         raise ToolError(f"only http and https URLs can be fetched: {_short(url)}")
     if p.username or p.password:
@@ -321,22 +321,22 @@ def _frame(url: str, title: str, text: str, start: int) -> str:
 
 def _around(url: str, title: str, text: str, find: str) -> str:
     """The parts of the page around each place where `find` occurs, so a long page needs one call."""
-    low, needle = text.lower(), find.lower().strip()
+    needle = find.strip()
     if not needle:
         raise ToolError("find is empty")
+    # Positions come from a search in the text itself: a lower-cased copy can differ in length.
+    hits = [m.start() for m in re.finditer(re.escape(needle), text, re.IGNORECASE)]
     spans: list[list[int]] = []
-    at = low.find(needle)
-    while at != -1 and len(spans) < FIND_MATCHES:
+    for at in hits[:FIND_MATCHES]:
         a, b = max(0, at - FIND_AROUND), min(len(text), at + len(needle) + FIND_AROUND)
         if spans and a <= spans[-1][1]:
             spans[-1][1] = b
         else:
             spans.append([a, b])
-        at = low.find(needle, at + len(needle))
     if not spans:
         raise ToolError(f"'{_short(find, 80)}' does not occur in the text of {_short(url)} ({len(text)} characters). Try another word, or read the page with start.")
     parts = [f"[characters {a}-{b}]\n{text[a:b]}" for a, b in spans]
-    more = f"\n[more matches not shown; the page has {low.count(needle)}]" if low.count(needle) > FIND_MATCHES else ""
+    more = f"\n[more matches not shown; the page has {len(hits)}]" if len(hits) > FIND_MATCHES else ""
     return fence(url, title, f"Parts of the page around '{find}' (the page has {len(text)} characters):\n", "\n[...]\n".join(parts)[:MAX_CHARS], more)
 
 

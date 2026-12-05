@@ -172,4 +172,4 @@ def test_resume_prints_the_report_folder(ws: Path, tmp_path: Path, capsys: pytes
     script.write_text(json.dumps(["Done."]))
     main(["resume", str(first.run_dir), "--model", f"fake:{script}", "--max-turns", "1"])
     err = capsys.readouterr().err
-    assert "report folder " in err and err.split("report folder ")[1].split(".")[0].endswith("/rep")
+    assert "report folder " in err and err.split("report folder ")[1].split(",")[0].endswith("/rep")

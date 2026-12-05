@@ -93,6 +93,17 @@ def _git_dirs(root: Path, limit: int = 200) -> list[Path]:
     return found[:limit]
 
 
+def _secret_paths(home: Path) -> list[Path]:
+    """The secret locations, and where they really are when they are links (dotfiles kept in another folder)."""
+    out: list[Path] = []
+    for s in SECRET_PATHS:
+        p = home / s
+        for x in (p, Path(os.path.realpath(p))):
+            if x not in out:
+                out.append(x)
+    return out
+
+
 def _q(path: Path) -> str:
     return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -106,7 +117,7 @@ def _resolver() -> Path | None:
 def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp: Path, net: bool, run_dir: Path | None = None) -> list[str]:
     """The argv that runs `command` in the sandbox. Raises ToolError when there is none."""
     kind = sandbox_kind()
-    home = Path(os.path.realpath(Path.home()))
+    home = Path.home()
     if kind == "sandbox-exec":
         rules = ["(version 1)", "(allow default)", "(deny file-write*)"]
         for w in (*write_roots, tmp):
@@ -118,8 +129,8 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         rules.append('(deny file-write* (regex #"/\\.[hH][aA][rR][nN][eE][sS][sS](/|$)"))')
         # .git at any depth and in any letter case: a vendored repository or a submodule has hooks too.
         rules.append('(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)"))')
-        for s in SECRET_PATHS:
-            rules.append(f"(deny file-read* (subpath {_q(home / s)}))")
+        for p in _secret_paths(home):
+            rules.append(f"(deny file-read* (subpath {_q(p)}))")
         # Asking the system to start a program (open, launchd jobs, AppleEvents to other programs) would
         # run it outside this sandbox; asking it to store a preference would write outside the write
         # folders. The keychain is closed as well.
@@ -163,8 +174,9 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
             argv += ["--tmpfs", str(cwd / ".harness" / "runs")]
             if run_dir is not None and run_dir.is_dir():
                 argv += ["--ro-bind", str(run_dir), str(run_dir)]
-        for s in SECRET_PATHS:
-            p = home / s
+        for p in _secret_paths(home):
+            if p.is_symlink():
+                continue   # bwrap cannot mount onto a link; the link's target is in the list as well
             if p.is_dir():
                 argv += ["--tmpfs", str(p)]
             elif p.exists():

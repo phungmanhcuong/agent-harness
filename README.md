@@ -23,6 +23,9 @@ systems block `bwrap` for normal users by default (Ubuntu 24.04 is reported to);
 says "no sandbox on this system" if it does not work. Windows is
 not supported: there is no sandbox and the shell tool does not run there.
 
+If you use an API key instead of the Claude Code login (`ANTHROPIC_API_KEY` is set), the harness stops with a
+message; pass `--allow-api-key` to run on the key. `--model fake:script.json` needs no login at all.
+
 The harness keeps a record of each run in `<dir>/.harness/runs/`, so `--dir` must be writable, also for
 `explore`. Add `.harness/` and `reports/` to your `.gitignore`.
 
