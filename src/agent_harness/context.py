@@ -71,16 +71,31 @@ def split_point(messages: Sequence[Message], keep_tokens: int) -> int:
     return cut
 
 
-def render(messages: Sequence[Message]) -> str:
-    out: list[str] = []
-    for m in messages:
-        if m.role == "tool":
-            out.append(f"[result of {m.tool_name}{' (error)' if m.is_error else ''}]\n{m.text[:6000]}")
-        else:
-            out.append(f"[{m.role}]\n{m.text}")
-            for c in m.tool_calls:
-                out.append(f"[tool call] {c.name} {c.args!r}"[:2000])
-    return "\n\n".join(out)
+RENDER_SHARE = 0.6        # the summary request may use this share of the window
+RENDER_EACH = 8_000       # characters of one message in the summary request
+
+
+def _render_one(m: Message) -> str:
+    if m.role == "tool":
+        return f"[result of {m.tool_name}{' (error)' if m.is_error else ''}]\n{m.text[:6000]}"
+    text = m.text if len(m.text) <= RENDER_EACH else m.text[: RENDER_EACH // 2] + "\n[...]\n" + m.text[-RENDER_EACH // 2 :]
+    return "\n\n".join([f"[{m.role}]\n{text}", *(f"[tool call] {c.name} {c.args!r}"[:2000] for c in m.tool_calls)])
+
+
+def render(messages: Sequence[Message], budget: int | None = None) -> str:
+    """The conversation as text for the summary request. With a budget (tokens), the first message
+    and as many of the newest as fit are kept; the request must itself fit the window."""
+    parts = [_render_one(m) for m in messages]
+    if budget is not None and sum(tokens(p) for p in parts) > budget and len(parts) > 2:
+        kept: list[str] = []
+        used = tokens(parts[0]) + 30
+        for part in reversed(parts[1:]):
+            used += tokens(part)
+            if used > budget:
+                break
+            kept.insert(0, part)
+        parts = [parts[0], f"[{len(parts) - 1 - len(kept)} older messages were left out of this request for lack of room]", *kept]
+    return "\n\n".join(parts)
 
 
 def mask(messages: list[Message], cut: int) -> list[Message]:
@@ -120,7 +135,7 @@ def compact(messages: list[Message], model: Model, window: int, cut: int | None 
         if budget < 0:
             break
         pinned.insert(0, m)
-    reply = model.complete(SUMMARY_SYSTEM, [Message("user", render([messages[0], *old]))], [])
+    reply = model.complete(SUMMARY_SYSTEM, [Message("user", render([messages[0], *old], int(window * RENDER_SHARE)))], [])
     summary = reply.text.strip()
     if not summary:
         return None

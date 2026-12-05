@@ -9,7 +9,7 @@ A model can only produce text. A harness is the program around it that turns tex
 which tools exist, runs the tool calls the model asks for, feeds the results back, keeps the conversation inside
 the model's window, decides what the model is allowed to do, and decides when the work is finished.
 
-This harness is small on purpose (about 1,200 statements) and has no dependency besides the model client. It has
+This harness is small on purpose (about 1,600 statements) and has no dependency besides the model client. It has
 three modes, because the three uses need different rules:
 
 | Mode | The task | May change | Done when |
@@ -102,8 +102,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 1. **Tools per mode.** A mode's tool table is the list the model is shown and also the list the dispatcher
    accepts: a call to a tool that the mode does not have is refused even if the model invents it.
 2. **Paths.** Every path goes through `os.path.realpath` before it is compared with the allowed folders, so `..`
-   and symbolic links cannot leave them. Reads are limited to the workspace; writes to the mode's write folders
-   (`explore`: none; `research`: the report folder; `code`: the workspace). `.git/` and `.harness/` are never
+   and symbolic links cannot leave them. Reads are limited to the mode's read folders and writes to its write
+   folders (the exact list per mode is under "The loop"). `.git/` and `.harness/` are never
    written by the file tools, in any letter case (`.GIT` is `.git` on a macOS disk), and a `.git` folder is
    protected at any depth (a vendored repository or a submodule has hooks too): a hook written into `.git/hooks`
    would run outside every rule. The records of other runs under `.harness/` cannot be read; a run can read its
@@ -129,26 +129,32 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 - Reading is wider than writing in the shell: a command can read most of the home folder. A list of well-known
   secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude` and others) is blocked; a secret stored
   elsewhere is not.
-- On Linux, `bwrap` can protect `.git/` only when it exists: in a workspace without one, a shell command can
-  create it. On macOS it cannot. The file tools refuse `.git/` on both. A `.git` folder below the top level is
-  protected from the file tools but not from shell commands.
+- On Linux, `bwrap` protects by mounting, so it can protect only the `.git` folders that exist when the command
+  starts (at any depth): a command can create a new one, in a workspace without one or in a new sub-folder. On
+  macOS the rule is on the name, so that is not possible there. The file tools refuse `.git/` on both.
+- On Linux the command gets empty `/tmp`, `/var/tmp` and `/run` folders of its own. Builds can write to `/tmp`,
+  and sockets of other programs there (a container service, the desktop session) are out of reach; a build
+  that needs one of those sockets will fail.
 - A command that starts a background process in a session of its own can leave that process running after
   the command ends or times out. On Linux it dies with the sandbox; on macOS it stays, still inside the
   sandbox's rules. The tool itself returns in either case.
 - There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
 - The macOS profile starts from "allow" and forbids what is listed above. A profile that starts from "deny" and
   allows only what a build needs would be stronger; it is not built.
-- With `--net`, a command in `code` mode can send workspace content anywhere.
+- With `--net`, a command in `code` mode can send anything it can read anywhere: the workspace, and most of the
+  home folder outside the blocked locations.
 
 ## Web access
 
 `web_fetch` takes only `http` and `https` URLs without a user name, refuses every address that is not public
 (loopback, private ranges, link-local, carrier-grade NAT), follows redirects itself so that every hop gets the
 same check, ignores proxy settings, gives one page at most 60 seconds and 2 MB, and connects to exactly the
-address it checked. Page text is returned between two marker lines that carry a one-time code, so a page
-cannot write a line that looks like the end of its own content. The last point closes DNS
-rebinding: a name that answers with a public address for the check and a local one for the fetch. The TLS
-certificate is still checked against the host name. The text of every fetched page is kept in the run folder.
+address it checked. Connecting to the checked address closes DNS rebinding: a name that answers with a public
+address for the check and a local one for the fetch. The TLS certificate is still checked against the host
+name. An IPv6 address that only wraps an IPv4 one (mapped, 6to4, Teredo, NAT64) is judged by the address inside.
+
+Text from outside (a page, search results, the output of the check command) is returned between two marker
+lines that carry a one-time code, so the text cannot contain a line that looks like its own end. The text of every fetched page is kept in the run folder.
 
 `web_search` reads a public HTML results page (DuckDuckGo's "lite" page), because that needs no key. It is the
 weakest part: the page can change, and when it answers with a human check the tool says so and does not try to
@@ -176,7 +182,10 @@ results page, and the `find` argument of `web_fetch`, which returns the parts of
 - **After either step, files must be read again before they are changed**, because what the model knew of them
   may be gone.
 - **No retry storm.** When a compaction cannot get under the limit (a task text larger than the window, say),
-  the next one waits until the conversation has grown by a quarter.
+  the next one waits until the conversation has grown by a quarter, but never past 95% of the window unless
+  the last attempt itself ended there.
+- **The summary request has a size limit too** (60% of the window): the task and the newest of the old
+  messages go in, and a line says how many older ones did not fit.
 - **Token counts.** The size check uses 4 characters per token, corrected by the model's own count of the last
   call. Without that correction, code and JSON (2 to 3 characters per token) would overflow the window before
   the check noticed. cline learns the same factor.
@@ -197,8 +206,8 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 
 | Mode | Check | What it does not check |
 |---|---|---|
-| `explore` | The answer has at least one `path:line` or `path:line-line`, and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
-| `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote line, `> "sentence" (URL)`, of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing and typographic quotes are ignored). | That the quote means what the report says it means, or that the other sentences about that source are supported. |
+| `explore` | The answer has at least one `path:line` or `path:line-line`, and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. What counts as a reference: a token whose last part looks like a file name (a known extension, a dot file, `Makefile` and the like) or that names an existing file; `redis.prod:6379` and `ghcr.io/org/app:18` do not count. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
+| `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote line, `> "sentence" (URL)`, of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing, typographic quotes, backticks and link marks are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
 | `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests. The harness lists the files changed by `edit` and `write` at the end; changes made by shell commands are not in that list, so the diff is what to read. |
 
 These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the
@@ -213,7 +222,8 @@ research harnesses checks a citation in code. They are not proof of a correct an
 
 ## The record of a run, and resuming
 
-Every run has a folder, `<workspace>/.harness/runs/<time>-<mode>/`, with `transcript.jsonl` (one JSON object per
+Every run has a folder, `<workspace>/.harness/runs/<time>-<mode>/` (so the workspace must be writable for
+the harness itself, also in `explore`, where the agent can change nothing), with `transcript.jsonl` (one JSON object per
 line, written as things happen: the start, every message, each compaction with the full conversation after it,
 events, the end), one `sub-N.jsonl` per sub-agent and `outputs/` for large tool results. codex, gemini-cli and
 pi use the same kind of file.
@@ -221,7 +231,8 @@ pi use the same kind of file.
 `harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. A tool call that was cut
 off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
 result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
-changed. Fetched pages and their text are remembered. Token counts continue, so a run that stopped at its
+changed. Fetched pages and their text are remembered. Token counts continue (they are written on every line,
+sub-agents included), so a run that stopped at its
 token limit needs a higher `--max-tokens` to go on; the turn limit counts from the resume. A last line that
 was cut while being written is removed first; any other damaged line is reported with its number.
 

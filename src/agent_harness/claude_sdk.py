@@ -71,6 +71,17 @@ def parse(data: Any) -> Reply:
     return Reply(data["text"], tuple(out))
 
 
+def usage_tokens(usage: Any) -> tuple[int, int]:
+    """(input, output) tokens from the SDK's usage record; a missing or null field counts as 0."""
+    u = usage if isinstance(usage, dict) else {}
+
+    def n(key: str) -> int:
+        v = u.get(key)
+        return int(v) if isinstance(v, (int, float)) else 0
+
+    return n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens")
+
+
 class ClaudeSDKModel:
     def __init__(self, model: str | None = None, allow_api_key: bool = False, timeout: float = 600) -> None:
         # With an API key in the environment the Claude CLI bills that key instead of using the login.
@@ -117,6 +128,5 @@ class ClaudeSDKModel:
             except json.JSONDecodeError as e:
                 raise ModelError(f"the answer is not JSON: {result.result[:200]}") from e
         reply = parse(data)
-        u = result.usage or {}
-        inp = int(u.get("input_tokens", 0)) + int(u.get("cache_creation_input_tokens", 0)) + int(u.get("cache_read_input_tokens", 0))
-        return Reply(reply.text, reply.tool_calls, inp, int(u.get("output_tokens", 0)))
+        inp, out = usage_tokens(result.usage)
+        return Reply(reply.text, reply.tool_calls, inp, out)

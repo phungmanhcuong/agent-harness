@@ -10,14 +10,19 @@ done, with a check in code instead of the model's word.
 | `research` | a question to answer from sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
 | `code` | a change to make | only the workspace, in a sandbox | your check command exits with 0 (no `--check`, no check) |
 
-It is about 1,200 statements with no dependency besides the model client. It was built after reading the source
+It is about 1,600 statements with no dependency besides the model client. It was built after reading the source
 of 16 open-source harnesses; what each one does is in [docs/survey.md](docs/survey.md), and the choices made here
 are in [docs/design.md](docs/design.md).
 
 ## Start in 5 minutes
 
 You need Python 3.10 or newer, [uv](https://docs.astral.sh/uv/), and Claude Code installed and logged in (the
-harness calls Claude through the Claude Agent SDK, which uses that login).
+harness calls Claude through the Claude Agent SDK, which uses that login). `code` mode also needs a sandbox for
+its shell: macOS has one built in (`sandbox-exec`); on Linux install `bwrap` (package `bubblewrap`); on Windows
+there is none, so the shell works only with `--unsafe-shell`.
+
+The harness keeps a record of each run in `<dir>/.harness/runs/`, so `--dir` must be writable, also for
+`explore`. Add `.harness/` and `reports/` to your `.gitignore`.
 
 ```sh
 git clone https://github.com/phungmanhcuong/agent-harness && cd agent-harness
@@ -71,11 +76,11 @@ not exist, no model login, a disk error).
   operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): it cannot write outside the workspace, has no
   network unless you pass `--net`, and does not get environment variables that look like secrets.
 - In every mode the file tools (`edit`, `write`) never write into `.git/` or `.harness/`, and sub-agents can only
-  read. Shell commands are kept out of both by the sandbox, with one gap on Linux: a `.git/` folder that does
-  not exist yet can be created. With `--unsafe-shell` there is no sandbox and none of this holds for commands.
+  read. Shell commands are kept out of both by the sandbox, `.git` folders of sub-projects included, with one
+  gap on Linux: a `.git/` folder that does not exist yet can be created. With `--unsafe-shell` there is no sandbox and none of this holds for commands.
 
 Limits you should know: the shell can still *read* most of your home folder (well-known secret locations are
-blocked, others are not); nothing asks for your approval during a run; and web pages are untrusted input that a
+blocked, others are not), and with `--net` it can send what it reads anywhere; nothing asks for your approval during a run; and web pages are untrusted input that a
 model can be misled by. See [docs/design.md](docs/design.md#what-the-agent-may-do).
 
 ## Use it from Python

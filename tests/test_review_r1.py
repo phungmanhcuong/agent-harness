@@ -152,11 +152,11 @@ def test_check_findings_are_not_kept_word_for_word_and_pinned_messages_have_a_li
     steers = [Message("user", f"steer {i} " + "s" * 400) for i in range(10)]
     body = [Message("assistant", "a" * 2000) for _ in range(6)]
     model = FakeModel(["SUMMARY"])
-    out = context.compact([task, old_check, *steers, *body], model, window=2000)
+    out = context.compact([task, old_check, *steers, *body], model, window=6000)
     assert out is not None and out[0] == task and out[1] == Message("summary", "SUMMARY")
     assert old_check not in out and "finding from long ago" in model.calls[0][1][0].text
     kept = [m for m in out if m in steers]
-    assert kept and kept == steers[-len(kept):] and context.size(kept) <= 2000 * context.PIN_SHARE
+    assert kept and kept == steers[-len(kept):] and context.size(kept) <= 6000 * context.PIN_SHARE
     assert all(f"steer {i} " in model.calls[0][1][0].text for i in range(10 - len(kept)))
 
 

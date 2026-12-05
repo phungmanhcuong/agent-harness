@@ -201,6 +201,9 @@ class Agent:
                 status = TOKEN_LIMIT
                 break
             self._maybe_compact()
+            if self._total_tokens() >= c.max_tokens:   # a summary costs tokens too
+                status = TOKEN_LIMIT
+                break
             try:
                 reply = self._ask()
             except ModelError as e:
@@ -213,6 +216,8 @@ class Agent:
                 if self._steer:
                     continue  # a message arrived while the model was answering: it is not done yet
                 problems = self._end_check(answer)
+                if self._steer:
+                    continue  # a message arrived while the check ran
                 if not problems:
                     status = DONE
                     break
@@ -242,14 +247,18 @@ class Agent:
                 break
         if status == TURN_LIMIT:
             problems = [f"the turn limit of {c.max_turns} was reached"]
-        if status != DONE and not answer:
+        elif status == TOKEN_LIMIT:
+            problems = [f"the token limit of {c.max_tokens} was reached"]
+        if status != DONE:   # not an accepted answer: show the latest thing the model said
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
         self.transcript.end(status, answer, {**asdict(self.usage), "tokens": self.usage.tokens})
         return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed))
 
     def _add(self, m: Message) -> None:
         self.messages.append(m)
-        self.transcript.message(m, {k: v for k, v in asdict(self.usage).items() if k != "extra"} if m.role == "assistant" else None)
+        # The usage so far goes on every line (the root's, which includes sub-agents), so a run that is cut
+        # anywhere can count on from there.
+        self.transcript.message(m, {k: v for k, v in asdict(self._root().usage).items() if k != "extra"})
 
     def _drain_steering(self) -> None:
         with self._lock:
@@ -296,7 +305,7 @@ class Agent:
                 if self._overhead is None:
                     fixed = context.tokens(self.system()) + context.tokens(json.dumps(specs))
                     self._overhead = max(fixed, reply.input_tokens - size) if size < SMALL else fixed
-                elif size >= SMALL:
+                if size >= SMALL:
                     self._factor = min(6.0, max(1.0, (reply.input_tokens - self._overhead) / size))
             self._count(reply)
             return reply
@@ -311,7 +320,11 @@ class Agent:
         limit = room * context.COMPACT_AT / f
         # After a compaction that could not get under the limit (a huge task text, say), wait until the
         # conversation has grown again instead of paying for a new attempt every turn.
-        if now <= max(limit, self._compact_floor * context.REGROW):
+        # The wait ends at the latest when the window is nearly full, unless the last attempt itself ended
+        # there: then no attempt can help, and only growth earns a new one.
+        full = room * 0.95 / f
+        wait = self._compact_floor * context.REGROW
+        if now <= max(limit, wait if self._compact_floor >= full else min(wait, full)):
             return
         cut = context.split_point(self.messages, int(room * context.KEEP_TAIL_SHARE / f))
         masked = context.mask(self.messages, cut)

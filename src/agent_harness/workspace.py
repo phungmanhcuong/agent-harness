@@ -71,8 +71,7 @@ class Workspace:
             if not any(_inside(full, r) for r in self.read_roots):
                 where = ", ".join(self.show(r) for r in self.read_roots)
                 raise Denied(f"not readable in this mode: {path} (readable: {where})")
-            return full
-        if not _inside(full, self.root):
+        elif not _inside(full, self.root):
             raise Denied(f"outside the workspace: {path}")
         if _protected(full, self.root) == ".harness" and full != self.root / ".harness":
             raise Denied(f"the records of other runs are not readable: {path}")

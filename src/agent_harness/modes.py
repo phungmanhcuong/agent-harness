@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .tools import Context, Tool
+from .tools import Context, Tool, fenced
 from .tools.files import EDIT_TOOL, LIST_TOOL, READ_TOOL, SEARCH_TOOL, WRITE_TOOL
 from .tools.shell import SHELL_TOOL, run_command
 from .tools.web import FETCH_TOOL, norm_url
@@ -61,23 +61,27 @@ class Mode:
 
 _REF = re.compile(r"(?<![\w/.:@-])((?:\.{0,2}/)?(?:[\w.@+-]+/)*[\w.@+-]+):(\d+)(?:-(\d+))?")
 _PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
-_HOST_ENDS = frozenset({"com", "org", "net", "io", "dev", "ai", "co", "edu", "gov", "app", "local", "internal", "test"})
 _URL = re.compile(r"https?://[^\s<>\[\]\"'`|\\^{}]+")
 
 
+_TEXT_ENDS = frozenset(["py", "pyi", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "kt", "kts", "scala", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "swift", "m", "mm", "sh", "bash", "zsh", "ps1", "sql", "html", "htm", "css", "scss", "vue", "svelte", "md", "rst", "txt", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "lock", "gradle", "tf", "proto", "graphql", "ipynb", "csv", "tsv", "env", "dockerfile", "mk", "cmake"])
+
+
 def _file_like(path: str) -> bool:
-    """Is this token a file path, and not a time (10:30), a version, or a host with a port?"""
+    """Is this token a file path, and not a time (10:30), a host with a port (redis.prod:6379) or an
+    image with a tag (ghcr.io/org/app:18)? The last part of a path must look like a file name."""
     name = path.rsplit("/", 1)[-1]
-    if "/" not in path and "." in name and name.rsplit(".", 1)[-1].lower() in _HOST_ENDS and not name.startswith("."):
-        return False   # api.example.com:8443
-    return "/" in path or name.startswith(".") or name.lower() in _PLAIN_NAMES or bool(re.search(r"\.[A-Za-z][\w+-]*$", name))
+    if name.startswith(".") or name.lower() in _PLAIN_NAMES:
+        return True
+    return "." in name and name.rsplit(".", 1)[-1].lower() in _TEXT_ENDS
 
 
-def _refs(text: str) -> list[tuple[str, int, int]]:
-    """(path, first line, last line) for every path:line or path:line-line in the text."""
+def _refs(text: str, exists: Callable[[str], bool] | None = None) -> list[tuple[str, int, int]]:
+    """(path, first line, last line) for every path:line or path:line-line in the text. A token that
+    does not look like a file name still counts when such a file exists (docs/guide:3)."""
     out = []
     for m in _REF.finditer(text):
-        if _file_like(m.group(1)):
+        if _file_like(m.group(1)) or (exists is not None and exists(m.group(1))):
             first = int(m.group(2))
             out.append((m.group(1), first, int(m.group(3)) if m.group(3) else first))
     return out
@@ -98,7 +102,13 @@ def urls(text: str) -> list[str]:
 
 
 def _explore_check(ctx: Context, answer: str) -> list[str]:
-    refs = _refs(answer)
+    def exists(path: str) -> bool:
+        try:
+            return ctx.workspace.readable(path).is_file()
+        except Denied:
+            return False
+
+    refs = _refs(answer, exists)
     if not refs:
         return ["The answer has no path:line reference. Support each statement with one (for example src/app.py:42)."]
     problems = []
@@ -125,14 +135,14 @@ def report_path(ctx: Context) -> Path:
 MIN_QUOTE = 25
 _FENCED = re.compile(r"```.*?```", re.S)
 _INLINE = re.compile(r"`[^`\n]*`")
-_LINK_MARK = re.compile(r"<https?://[^>\s]*>")
+_LINK_MARK = re.compile(r" ?<https?://[^>\s]*>")   # with the space that page_text puts before it
 _FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
 
 
 def fold(text: str) -> str:
     """Text as it is compared for the quote check: no link marks, no markdown emphasis, one kind of
     quotation mark and dash, lower case, single spaces."""
-    text = _LINK_MARK.sub(" ", text).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
+    text = _LINK_MARK.sub("", text).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
@@ -169,7 +179,9 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
     for line in text.splitlines():
         found = urls(_INLINE.sub(" ", line))
         if line.lstrip().startswith(">") and found:
-            found = found[-1:]
+            # A link inside the quoted words is part of the quote only if the source page has that link.
+            source_text = ctx.pages.get(norm_url(found[-1]), "")
+            found = [u for u in found[:-1] if f"<{u}>" not in source_text] + found[-1:]
         cited += found
     cited = list(dict.fromkeys(cited))
     if not cited:
@@ -205,7 +217,7 @@ def _code_check(ctx: Context, answer: str) -> list[str]:
     if code == 0:
         return []
     what = "timed out" if code is None else f"ended with exit code {code}"
-    return [f"The check command `{command}` {what}. Its output (last part):\n{out[-CHECK_TAIL:]}"]
+    return [f"The check command `{command}` {what}. Its output (last part) follows.\n" + fenced("command output", out[-CHECK_TAIL:].strip("\n"))]
 
 
 def _code_prompt(ctx: Context) -> str:

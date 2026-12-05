@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +35,13 @@ def _replace(full: Path, data: bytes) -> None:
     """Write the new content beside the file and move it into place. The file is never seen half
     written, and another name for the same content (a hard link, possibly outside the workspace)
     keeps the old content."""
-    tmp = full.with_name(f".{full.name}.tmp-{os.getpid()}")
+    # A new file with a random name, created exclusively: a name that could be guessed could be
+    # prepared as a link to some other file.
+    fd, name = tempfile.mkstemp(dir=full.parent, prefix=f".{full.name}.", suffix=".tmp")
+    tmp = Path(name)
     try:
-        tmp.write_bytes(data)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         if full.exists():
             shutil.copymode(full, tmp)
         os.replace(tmp, full)
@@ -154,6 +159,9 @@ def _edit(ctx: Context, a: dict[str, Any]) -> str:
     except UnicodeDecodeError as e:
         raise ToolError(f"{shown} is not UTF-8 text; edit would damage it") from e
     _must_be_current(ctx, full, shown)
+    if "\r\n" in text and "\r\n" not in old and old not in text:
+        # The file has Windows line ends, which read shows as plain line breaks. Match and write in the file's own form.
+        old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
     count = text.count(old)
     if count == 0:
         raise ToolError(f"old text not found in {shown}; it must match exactly, with its whitespace")

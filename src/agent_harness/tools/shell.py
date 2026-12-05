@@ -65,6 +65,19 @@ def sandbox_kind() -> str:
     return name if ok else ""
 
 
+def _git_dirs(root: Path, limit: int = 200) -> list[Path]:
+    """The .git folders (or files) under root, the top one first. bwrap protects by mounting, so they must be listed."""
+    found: list[Path] = []
+    for folder, dirs, files in os.walk(root):
+        for name in [*dirs, *files]:
+            if name.casefold() == ".git":
+                found.append(Path(folder) / name)
+        dirs[:] = [d for d in dirs if d.casefold() != ".git" and d not in ("node_modules", ".venv", "venv", "__pycache__", ".harness")]
+        if len(found) >= limit:
+            break
+    return found[:limit]
+
+
 def _q(path: Path) -> str:
     return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -79,8 +92,9 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
             rules.append(f"(allow file-write* (subpath {_q(w)}))")
         rules.append('(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))')
         for w in write_roots:
-            for d in (".git", ".harness"):
-                rules.append(f"(deny file-write* (subpath {_q(w / d)}))")
+            rules.append(f"(deny file-write* (subpath {_q(w / '.harness')}))")
+        # .git at any depth and in any letter case: a vendored repository or a submodule has hooks too.
+        rules.append('(deny file-write* (regex #"/\\.[gG][iI][tT](/|$)"))')
         for s in SECRET_PATHS:
             rules.append(f"(deny file-read* (subpath {_q(home / s)}))")
         # Asking the system to start a program (open, launchd jobs, AppleEvents to other programs) would
@@ -98,13 +112,19 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         # --new-session: no access to the caller's terminal. --unshare-pid with a fresh /proc: the harness
         # process and its environment are not visible.
         argv = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc",
-                "--unshare-ipc", "--new-session", "--die-with-parent"]
+                "--unshare-ipc", "--new-session", "--die-with-parent",
+                # Empty folders of its own instead of the system's: builds can write to /tmp, and sockets of
+                # other programs under /run and /tmp (a container service, the desktop session) are not there.
+                "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run"]
+        if net and Path("/run/systemd/resolve").is_dir():
+            argv += ["--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"]   # name lookups need it
+        argv += ["--ro-bind", str(cwd), str(cwd)]   # the workspace may lie under one of the folders just emptied
         for w in (*write_roots, tmp):
             argv += ["--bind", str(w), str(w)]
         for w in write_roots:
-            for d in (".git", ".harness"):
-                if (w / d).exists():
-                    argv += ["--ro-bind", str(w / d), str(w / d)]
+            for g in [w / ".harness", *_git_dirs(w)]:
+                if g.exists():
+                    argv += ["--ro-bind", str(g), str(g)]
         for s in SECRET_PATHS:
             p = home / s
             if p.is_dir():

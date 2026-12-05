@@ -51,59 +51,63 @@ class Loaded:
     usage: dict[str, Any] = field(default_factory=dict)
 
 
-def _lines(path: Path) -> list[bytes]:
-    return path.read_bytes().split(b"\n")
+def _row(raw: bytes) -> dict[str, Any]:
+    """One line as a checked row. Raises for anything load() could not use."""
+    row = json.loads(raw.decode("utf-8"))
+    if not isinstance(row, dict):
+        raise ValueError("not an object")
+    kind = row.get("type")
+    if kind == "start" and not isinstance(row.get("config", {}), dict):
+        raise ValueError("config is not an object")
+    if kind == "message":
+        Message.from_dict(row["message"])
+    elif kind == "compaction":
+        for m in row["messages"]:
+            Message.from_dict(m)
+    elif kind == "event" and row.get("name") == "fetched":
+        [str(u) for u in row["urls"]]
+    return row
 
 
 def repair(path: Path) -> None:
-    """Remove a last line that was cut while being written, so new lines are not glued to it."""
-    data = path.read_bytes()
-    if not data or data.endswith(b"\n"):
-        last = data.rstrip(b"\n").rsplit(b"\n", 1)[-1]
+    """Make the file end after its last usable line: a line cut while being written, a last line
+    that cannot be used and blank lines at the end are removed, so new lines are not glued to them."""
+    lines = path.read_bytes().split(b"\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines:
         try:
-            json.loads(last.decode("utf-8"))
-            return
-        except (ValueError, UnicodeDecodeError):
-            path.write_bytes(data.rstrip(b"\n")[: -len(last)] if last else data)
-            return
-    keep = data[: data.rfind(b"\n") + 1]
-    tail = data[len(keep):]
-    try:
-        json.loads(tail.decode("utf-8"))
-        path.write_bytes(data + b"\n")   # a whole line that only lacks its line end
-    except (ValueError, UnicodeDecodeError):
-        path.write_bytes(keep)
+            _row(lines[-1])
+        except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
+            lines.pop()
+            while lines and not lines[-1].strip():
+                lines.pop()
+    path.write_bytes(b"\n".join(lines) + (b"\n" if lines else b""))
 
 
 def load(path: Path) -> Loaded:
     """The run as it stood at the last line. A last line cut while being written is ignored;
     any other line that cannot be understood is a ValueError naming the line."""
     out = Loaded({}, [], None)
-    lines = [x for x in _lines(path)]
+    lines = path.read_bytes().split(b"\n")
     while lines and not lines[-1].strip():
         lines.pop()
     for i, raw in enumerate(lines):
         try:
-            row = json.loads(raw.decode("utf-8"))
-            if not isinstance(row, dict):
-                raise ValueError("not an object")
+            row = _row(raw)
             kind = row.get("type")
             if kind == "start":
-                if not isinstance(row.get("config", {}), dict):
-                    raise ValueError("config is not an object")
                 out.start = row
             elif kind == "message":
                 out.messages.append(Message.from_dict(row["message"]))
-                if isinstance(row.get("usage"), dict):
-                    out.usage = row["usage"]
             elif kind == "compaction":
                 out.messages = [Message.from_dict(m) for m in row["messages"]]
             elif kind == "event" and row.get("name") == "fetched":
                 out.fetched.update(str(u) for u in row["urls"])
             elif kind == "end":
                 out.end = row
-                if isinstance(row.get("usage"), dict):
-                    out.usage = row["usage"]
+            if kind in ("message", "end") and isinstance(row.get("usage"), dict):
+                out.usage = row["usage"]
             if kind in ("message", "compaction"):
                 out.end = None  # work after an end line: the run was resumed
         except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError) as e:
