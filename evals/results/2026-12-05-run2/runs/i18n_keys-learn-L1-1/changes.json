@@ -1,0 +1,4 @@
+{
+  "app/messages.py": "from app.i18n import t\n\n\ndef welcome(name):\n    return t(\"welcome\", name=name)\n\n\ndef goodbye(name):\n    return t(\"bye\", name=name)\n\n\ndef password_changed(name):\n    return t(\"password_changed\", name=name)\n\n\ndef error_page():\n    return \"Something went wrong. Please try again.\"\n",
+  "locales/en.json": "{\n  \"welcome\": \"Welcome, {name}!\",\n  \"bye\": \"See you soon, {name}.\",\n  \"password_changed\": \"Your password was changed, {name}.\"\n}\n"
+}

@@ -1,0 +1,3 @@
+{
+  "app/orders.py": "from app.catalog import price_of\n\n\ndef subtotal(lines):\n    \"\"\"lines: a list of (sku, quantity).\"\"\"\n    return sum(price_of(sku) * qty for sku, qty in lines)\n\n\ndef apply_coupon(amount, code):\n    \"\"\"amount is in cents; SAVE5 takes 500 cents ($5) off, never below 0.\"\"\"\n    if code == \"SAVE5\":\n        return max(amount - 500, 0)\n    return amount\n"
+}

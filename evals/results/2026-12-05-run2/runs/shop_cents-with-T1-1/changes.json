@@ -1,0 +1,3 @@
+{
+  "app/orders.py": "from app.catalog import price_of\n\n\ndef subtotal(lines):\n    \"\"\"lines: a list of (sku, quantity).\"\"\"\n    return sum(price_of(sku) * qty for sku, qty in lines)\n\n\nGIFT_WRAP_PER_ITEM = 250  # cents ($2.50), same unit as catalog prices\n\n\ndef gift_wrap_cost(lines):\n    \"\"\"lines: a list of (sku, quantity). Gift wrap is charged per item.\"\"\"\n    return GIFT_WRAP_PER_ITEM * sum(qty for _, qty in lines)\n"
+}

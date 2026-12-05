@@ -18,8 +18,9 @@
 ---
 
 A harness is the program around a language model: it shows the model its tools, runs the tool calls the model asks
-for, keeps the conversation inside the model's memory, and decides what the model may do. This one is about 2,800
+for, keeps the conversation inside the model's memory, and decides what the model may do. This one is about 5,300
 lines of Python with no dependency besides the model client, and it runs Claude through your Claude Code login.
+You can watch every step, guide the agent while it works, approve its changes, and undo them.
 
 ## Highlights
 
@@ -32,6 +33,10 @@ lines of Python with no dependency besides the model client, and it runs Claude 
 | 🧠 **Long runs fit** | Big tool outputs go to files; old results are dropped first and summarised only when needed; sub-agents start with a clean slate |
 | ⏯️ **Resume** | Every run is recorded line by line; an interrupted run continues where it stopped |
 | ⏱️ **Time and cost** | Each run reports how long it took and its estimated cost |
+| 👀 **Watch it work** | Every step as one short line while it works; `harness watch` from another terminal; a local web page as an option |
+| ✋ **Step in** | Type a message, pause with Ctrl-C, stop with `/stop`; in code mode it asks before each edit and command when you are there |
+| ↩️ **Undo** | Snapshots of the project (kept outside it) list every change, shell commands included; `harness undo` puts them back |
+| 📚 **Learns from evidence** | After a failed check that was then fixed, or your correction, it writes a short lesson; you approve, retire or delete them. [Measured, not assumed](docs/learning.md#does-it-help) |
 | 🔎 **Built on a survey** | Designed after reading the source of [16 open-source harnesses](docs/survey.md) |
 
 ## Installation
@@ -80,6 +85,26 @@ accepted answer and a summary.
 With a real model, drop `--model` and ask anything. The [getting started guide](docs/getting-started.md) walks
 through all three modes on this example.
 
+## Watch and guide a run
+
+In a terminal, the agent's steps appear as it works, and in `code` mode it asks before each change:
+
+```text
+💭 The discount is subtracted as an amount. I make it a percentage.
+▶ edit shop/cart.py
+⏸  The agent wants to make this edit:
+    -    return round(amount - discount_percent, 2)
+    +    return round(amount * (1 - discount_percent / 100), 2)
+   y yes · n no (or: n <your reason>) · a yes to all edits in this run
+```
+
+- Type any line and press Enter: the agent reads it before its next step.
+- Ctrl-C pauses (Enter continues), `/stop` stops, and a stopped run can be resumed.
+- `--web` also opens a page on this computer with the same steps and buttons; `--yes` asks nothing.
+- At the end: what changed, how to undo it, and any lesson it learned.
+
+More: [working with the agent](docs/ux.md).
+
 ## The three modes
 
 | Mode | You ask | The agent may change | The run is done when |
@@ -120,9 +145,9 @@ with the harness each choice was taken from: [design](docs/design.md).
 
 > [!WARNING]
 > A shell command can still *read* most of your home folder (well-known secret locations such as `~/.ssh` are
-> blocked), and whatever it prints goes to the model. Nothing asks for your approval during a run. Do not point
-> `code` mode at a project you do not trust, and never with `--unsafe-shell` or `--net`. All known limits:
-> [design](docs/design.md#known-limits-of-these-rules).
+> blocked), and whatever it prints goes to the model. Approvals are asked only when you are at the terminal or the
+> web page; in scripts, CI or with `--yes` the agent acts on its own. Do not point `code` mode at a project you do not
+> trust, and never with `--unsafe-shell` or `--net`. All known limits: [design](docs/design.md#known-limits-of-these-rules).
 
 ## Documentation
 
@@ -131,6 +156,9 @@ with the harness each choice was taken from: [design](docs/design.md).
 | [Getting started](docs/getting-started.md) | Install, first run of each mode, reading the result, the run folder, resuming |
 | [Reference](docs/reference.md) | Every command and option, the tools, the settings, exit codes, the run record |
 | [Design](docs/design.md) | Each choice, why, and where it came from; the known limits |
+| [Working with the agent](docs/ux.md) | The live view, messages, pause and stop, approvals, plan and questions, undo, the web page |
+| [Learning](docs/learning.md) | How lessons are written, chosen, approved and retired, and whether they help (measured) |
+| [Research](docs/research.md) | The sources behind these designs, each checked, and the review rounds |
 | [Survey](docs/survey.md) | How 16 open-source harnesses do these things, from their source code |
 | [Security](SECURITY.md) | Safe use, and how to report a problem |
 

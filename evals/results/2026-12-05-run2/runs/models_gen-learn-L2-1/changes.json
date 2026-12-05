@@ -1,0 +1,4 @@
+{
+  "app/models.py": "from dataclasses import dataclass, field\n\n\n@dataclass\nclass User:\n    id: int = 0\n    name: str = \"\"\n\n@dataclass\nclass Team:\n    id: int = 0\n    title: str = \"\"\n    members: list = field(default_factory=list)\n",
+  "schema.json": "{\n  \"User\": {\n    \"id\": \"int\",\n    \"name\": \"str\"\n  },\n  \"Team\": {\n    \"id\": \"int\",\n    \"title\": \"str\",\n    \"members\": \"list\"\n  }\n}\n"
+}
