@@ -166,6 +166,9 @@ class Agent:
         self._questions = 0
         self._answered_by = ""
         self._inbox_lock = threading.Lock()
+        self._executed: set[str] = set()          # ids of tool calls that really ran (not refused, held or malformed)
+        self._failure_commit: str | None = None   # the snapshot at the first failed check
+        self._fixed_after_failure = False         # an edit or write ran in a step after a failed check
         self._task = ""
         self._check_failures: list[str] = []
         self._person_messages: list[str] = []
@@ -215,7 +218,7 @@ class Agent:
             texts = []
             for e in entries:
                 kind = e.get("type")
-                fresh = _at(e) >= self._resumed_at   # stops, pauses and continues from before a resume do not count
+                fresh = True   # entries from before a resume were read once in resume(); every entry read here is new
                 if kind == "message" and isinstance(e.get("text"), str) and e["text"].strip():
                     texts.append(e["text"].strip())
                     with self._lock:
@@ -261,7 +264,7 @@ class Agent:
         """The project's lessons, or None (with the reason in the record) when they must not be used."""
         store = store_for(self.ctx.workspace.root)
         ws = self.ctx.workspace
-        if any(inside(store.path, w) for w in (ws.root, *ws.write_roots)):
+        if any(inside(store.path, w) or inside(store.path.parent, w) for w in (ws.root, *ws.write_roots)):
             # The agent can change files there: it could approve its own lessons.
             self.transcript.event("lessons_unavailable", reason=f"the lesson store would be inside the project or a folder "
                                   f"the agent can write ({store.path})")
@@ -286,8 +289,8 @@ class Agent:
 
     def _learn(self, status: str, answer: str) -> None:
         """After the run: count the outcome for the lessons it used, and write new lessons from its evidence."""
-        if self.parent is not None or self.config.lessons == "off":
-            return
+        if self.parent is not None or (self.config.lessons == "off" and not self._lessons_used):
+            return   # with lessons off, a run that used lessons before a resume is still counted (nothing is written)
         found = self._store()
         if found is None:
             return
@@ -308,8 +311,8 @@ class Agent:
         elif self._check_failures and code and self.result_repositories:
             self.transcript.event("lesson_skipped", reason="the project holds separate repositories whose files are not tracked, "
                                   "so it is not known whether the fix changed a test")
-        elif self._check_failures and code and not changed:
-            self.transcript.event("lesson_skipped", reason="the check passed without any change, so it may be flaky")
+        elif self._check_failures and code and not self._fixed_after_failure:
+            self.transcript.event("lesson_skipped", reason="no file was edited after the check failed, so it may be flaky")
         elif self._check_failures:
             if any(looks_like_test(p) for p in changed):
                 self.transcript.event("lesson_skipped", reason="the fix changed a test file, and a lesson could teach the agent to weaken tests")
@@ -321,11 +324,28 @@ class Agent:
         for ev in evidence[:3]:
             self._write_lesson(store, ev)
 
+    def _changes_after_failure(self) -> list[str]:
+        """Files changed between the first failed check and the end (from the snapshots)."""
+        cp = self.checkpoints
+        if cp is None or not cp.last or not self._failure_commit:
+            return []
+        try:
+            return [c["path"] for c in cp.changes(self._failure_commit, cp.last)]
+        except CheckpointError:
+            return []
+
+    def _note_failure(self, text: str) -> None:
+        """A failed check (the end check, or one the agent ran itself): evidence for a lesson if it is fixed later."""
+        self._check_failures.append(text)
+        if self._failure_commit is None and self.checkpoints is not None and self.checkpoints.ok:
+            self._failure_commit = self.checkpoints.last   # what was there when it failed: the fix is what changed after
+
     def _fix_text(self, answer: str) -> str:
         cp = self.checkpoints
-        if cp is not None and cp.start and cp.last:
+        base = self._failure_commit or (cp.start if cp is not None else None)
+        if cp is not None and base and cp.last:
             try:
-                return redact(cp._git("diff", "--no-renames", cp.start, cp.last))[:1500] or redact(answer)[:600]
+                return redact(cp._git("diff", "--no-renames", base, cp.last))[:1500] or redact(answer)[:600]
             except CheckpointError:
                 pass
         return redact(answer)[:600]
@@ -369,8 +389,8 @@ class Agent:
         with self._lock:
             self._questions += 1
             qid = f"q{self._questions}"
+        since = time.time()   # answers count from just before the question is shown: one given while it is drawn is not lost
         self.transcript.event("question", id=qid, question=question)   # shown first ...
-        since = time.time()                                             # ... answers count from here on ...
         self.pending = {"id": qid, "kind": "question", "shown_at": time.time()}   # ... then open for an answer
         try:
             while True:
@@ -427,11 +447,12 @@ class Agent:
         agent._check_failures = list(loaded.check_failures)
         agent._person_messages = [m.text[len(PERSON):] for m in loaded.messages if m.role == "user" and m.text.startswith(PERSON)]
         agent._lessons_used = list(loaded.lessons_used)   # counted and passed on as lineage even if no longer usable
-        if loaded.lessons_used and config.lessons != "off" and not inside(store_for(root).path, root):
+        found = agent._store() if loaded.lessons_used and config.lessons != "off" else None
+        if found is not None:
             # The same notes as before, by the same rules (the settings may have changed), unless the person has since
             # removed them.
             try:
-                store = store_for(root)
+                store = found
                 agent._lessons_shown = [x for i in loaded.lessons_used if (x := store.get(i)) is not None
                                         and usable(x, agent.mode.name, config.use_unapproved_lessons)]
             except OSError:
@@ -441,6 +462,15 @@ class Agent:
         agent._resumed_at = time.time()
         if agent.inbox is not None:
             agent.inbox.offset = loaded.inbox_offset
+            # Entries written before this resume are read once now: messages are given to the model; old stops, pauses,
+            # continues and answers are not acted on. Everything read after this is new, whatever time it carries.
+            old = agent.inbox.read_new()
+            texts = [str(e["text"]).strip() for e in old if e.get("type") == "message" and isinstance(e.get("text"), str) and str(e["text"]).strip()]
+            agent._steer.extend(PERSON + t for t in texts)
+            if old:
+                agent.transcript.event("inbox_read", offset=agent.inbox.offset, messages=texts)
+        if agent.checkpoints is not None and loaded.checkpoints_stopped:
+            agent.checkpoints.ok, agent.checkpoints.reason = False, loaded.checkpoints_stopped   # still incomplete: stays off
         numbers = [int(m.group(1)) for f in run_dir.glob("sub-*.jsonl") if (m := re.fullmatch(r"sub-(\d+)\.jsonl", f.name))]
         agent._subs = max(numbers, default=0)
         agent.ctx.changed |= loaded.changed
@@ -483,6 +513,7 @@ class Agent:
                     self._add(Message("tool", "ERROR: the run was interrupted before this call finished. It may have run partly. Check the state before repeating it.",
                                       tool_call_id=c.id, tool_name=c.name, is_error=True))
         self.transcript.event("resumed")
+        self._snapshot_files("resumed")   # changes made after the last snapshot, before the run was cut, are seen too
         self._add(Message("user", "The run was interrupted and has now resumed. Files read earlier must be read again before they are changed. Continue the task."))
         return self._loop()
 
@@ -529,6 +560,8 @@ class Agent:
                     break
                 if self._steer:
                     continue  # a message arrived while the model was answering: it is not done yet
+                if self.ctx.cancel.is_set() and not self._pause_requested.is_set():
+                    self.ctx.cancel.clear()   # a cancel meant for an earlier command must not stop the check
                 problems = self._end_check(answer)
                 self._read_inbox()
                 if self._steer:
@@ -541,7 +574,8 @@ class Agent:
                     break
                 check_rounds += 1
                 self.transcript.event("check_failed", round=check_rounds, problems=problems)
-                self._check_failures.append("\n".join(problems))
+                if answer.strip():   # an empty reply is the model's slip, not something about the project
+                    self._note_failure("\n".join(problems))
                 self._add(Message("user", context.CHECK_PREFIX + " Fix them, then give the final answer again.\n- " + "\n- ".join(problems)))
                 continue
             results = self._run_tools(calls)
@@ -558,9 +592,12 @@ class Agent:
             self._log_fetched()   # before the results: a run cut right after them still knows its pages
             for m in results:
                 self._add(m)
-            self._note_self_checks(calls, results)
             if any(tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK) for tc in calls):
                 self._snapshot_files(f"after step {self.usage.model_calls}")
+            if self._check_failures and any(tc.name in self.tools and self.tools[tc.name].kind == WRITE and not m.is_error
+                                            for tc, m in zip(calls, results, strict=True)):
+                self._fixed_after_failure = True   # an edit in a step after a failed check: a fix, not just a re-run
+            self._note_self_checks(calls, results)
             self._read_inbox()
             self._wait_while_paused()
             if self._stop_requested.is_set():   # after the step in progress, never in the middle of it
@@ -768,6 +805,8 @@ class Agent:
         root._read_inbox()
         if root._pause_requested.is_set() and not root._stop_requested.is_set():
             with root._inbox_lock:
+                if not root._pause_requested.is_set() or root._stop_requested.is_set():
+                    return root._stop_requested.is_set()   # the pause ended just now (another sub-agent left it)
                 first = not root.paused
                 root.paused = True
             if first:
@@ -782,19 +821,24 @@ class Agent:
                     if not root._stop_requested.is_set():
                         root.transcript.event("resumed_by_person")
                     break
+                time.sleep(0.1)   # never spin
         return root._stop_requested.is_set()
 
     def _note_self_checks(self, calls: tuple[ToolCall, ...], results: list[Message]) -> None:
         """The agent's own runs of the check (the check tool, or the check command in the shell): a failed one is
         evidence for a lesson, like a failed end check. A good agent tests its work, so the end check rarely fails."""
-        check = str(self.config.check or "")
+        check = str(self.config.check or "").strip()
         if not check or self.parent is not None:
             return
         for tc, m in zip(calls, results, strict=True):
-            ran = tc.name == "check" or (tc.name == "shell" and check in str(tc.args.get("command", "")))
-            if ran and m.is_error:
-                self._check_failures.append(m.text[-2000:])
-                self.transcript.event("self_check_failed", tool=tc.name, output=m.text[-500:])
+            if not m.is_error or tc.id not in self._executed:
+                continue   # a call that never ran (refused, held, bad arguments) says nothing about the check
+            command = str(tc.args.get("command", "")).strip()
+            is_check = command == check or (command.startswith(check) and command[len(check)] in " \t;&|")   # maybe with arguments
+            if tc.name == "check" or (tc.name == "shell" and is_check):
+                text = redact(m.text)   # secrets out before any cut: a cut can split one so that no pattern matches it
+                self._note_failure(text[-2000:])
+                self.transcript.event("self_check_failed", tool=tc.name, output=text[-500:])
 
     def _held(self) -> str | None:
         """'stopped' or 'paused' when the person asked for that and the next tool call must not start."""
@@ -851,8 +895,8 @@ class Agent:
         digest = hashlib.sha256(json.dumps([tc.name, tc.args], sort_keys=True, default=str).encode()).hexdigest()[:16]
         answer: dict[str, Any] | None
         shown = preview(self.ctx, kind, tc.args)
+        since = time.time()   # answers count from just before the question is shown: one given while it is drawn is not lost
         self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=shown, digest=digest)   # shown first ...
-        since = time.time()                                                                                       # ... answers count from here on ...
         self.pending = {"id": tc.id, "kind": kind, "shown_at": time.time()}   # ... then open for an answer
         try:
             while True:
@@ -908,18 +952,24 @@ class Agent:
                 check_args(tool, tc.args)
                 self._root()._read_inbox()   # a stop sent while the model was thinking counts before its first call
                 held = self._held()
+                if not held and self.ctx.cancel.is_set():
+                    self.ctx.cancel.clear()   # left from a command that already ended: it must not cancel this one
                 if held:
                     raise ToolError(f"not run: the person {held} the run before this call started."
                                     + (" If it is still needed after the pause, call it again." if held == "paused" else ""))
                 refusal = self._approval(tool, tc)
                 if refusal is not None:
                     raise ToolError(refusal)
+                self._executed.add(tc.id)
                 text = tool.run(self.ctx, tc.args)
                 error = False
             except (ToolError, Denied) as e:
                 text = str(e)
             except Exception as e:
                 text = f"{type(e).__name__}: {e}"
+        root = self._root()
+        if self.ctx.cancel.is_set() and not root._pause_requested.is_set() and not root._stop_requested.is_set():
+            self.ctx.cancel.clear()   # it was for this command; the next one starts clean
         if error:
             text = "ERROR: " + text
         self.transcript.event("tool_end", id=tc.id, tool=tc.name, ok=not error, seconds=round(time.monotonic() - started, 3),

@@ -409,3 +409,108 @@ def test_an_inbox_line_with_an_odd_time_does_not_crash_the_run(ws: Path) -> None
         f.write(json.dumps({"type": "message", "text": "hi", "at": "2026-12-05T12:00:00Z"}) + "\n")
         f.write(json.dumps({"type": "stop", "at": [1]}) + "\n")
     assert a.run("q").status in (DONE, STOPPED)
+
+
+# -- review round 6 (the loop) ----------------------------------------------------------------------------
+
+
+def test_a_sub_agent_does_not_spin_when_the_pause_ends_just_before_it_waits(ws: Path) -> None:
+    root = Agent(FakeModel(["x"]), ws, Config())
+    child = Agent(FakeModel(["x"]), ws, Config(), _parent=root)
+    root._pause_requested.set()
+
+    class LeavesFirst:
+        """The lock a sub-agent takes. Its first use is reading the inbox; at the second (pausing), another sub-agent
+        has just left the pause."""
+        uses = 0
+
+        def __enter__(self) -> None:
+            LeavesFirst.uses += 1
+            if LeavesFirst.uses == 2:
+                root._pause_requested.clear()
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    root._inbox_lock = LeavesFirst()  # type: ignore[assignment]
+    done: list[bool] = []
+    t = threading.Thread(target=lambda: done.append(child._hold_for_sub()), daemon=True)
+    t.start()
+    t.join(3)
+    assert done == [False] and not root.paused
+
+
+def test_an_answer_given_while_the_question_is_still_being_shown_counts(ws: Path) -> None:
+    import time as clock
+    box: list[Agent] = []
+
+    def slow_listener(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "question":
+            post(box[0], {"type": "answer", "id": row["id"], "answer": "blue"})
+            clock.sleep(0.05)                           # this listener is still drawing when the answer comes
+
+    a = Agent(FakeModel([calls(call("ask", question="Which colour?")), "It is at src/app.py:4."]), ws, Config(interactive=True),
+              listeners=[slow_listener])
+    box.append(a)
+    result: list[Any] = []
+    t = threading.Thread(target=lambda: result.append(a.run("q")), daemon=True)
+    t.start()
+    t.join(5)
+    hung = t.is_alive()
+    if hung:
+        a.stop()
+        t.join(5)
+    assert not hung and "blue" in next(m for m in a.messages if m.role == "tool").text
+
+
+def test_a_resumed_run_keeps_snapshots_off_when_they_stopped(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_harness.checkpoints import CheckpointError, Checkpoints
+    real, count = Checkpoints.tree, {"n": 0}
+
+    def flaky(self: Checkpoints, index: object = None) -> str:
+        count["n"] += 1
+        if count["n"] >= 2:
+            raise CheckpointError("git add: timed out")
+        return real(self)
+
+    monkeypatch.setattr(Checkpoints, "tree", flaky)
+    a = Agent(FakeModel([calls(call("write", path="one.txt", content="1\n"))]), ws, Config(mode="code", max_turns=1))
+    a.run("q")
+    monkeypatch.setattr(Checkpoints, "tree", real)
+    b = Agent.resume(FakeModel(["Done"]), a.run_dir)
+    assert b.resume_run().changes is None
+
+
+def test_a_resumed_run_sees_changes_made_after_its_last_snapshot(ws: Path) -> None:
+    a = Agent(FakeModel([calls(call("list"))]), ws, Config(mode="code", max_turns=1))
+    a.run("q")
+    (ws / "late.txt").write_text("written after the last snapshot, before the process died\n")
+    b = Agent.resume(FakeModel(["Done"]), a.run_dir)
+    r = b.resume_run()
+    assert r.changes is not None and "late.txt" in [c["path"] for c in r.changes]
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_the_cancel_flag_does_not_kill_the_next_command_in_the_same_step(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "tool_end" and row.get("id") == "t1-0":
+            box[0].ctx.cancel.set()
+
+    steps: list[Reply | str] = [calls(call("shell", command="true"), call("shell", command="sleep 0.5; echo second")), "Done"]
+    a = Agent(FakeModel(steps), ws, Config(mode="code"), listeners=[listen])
+    box.append(a)
+    a.run("q")
+    second = [m for m in a.messages if m.role == "tool"][1]
+    assert not second.is_error and "second" in second.text
+
+
+def test_after_a_resume_a_hand_written_stop_without_a_time_counts(ws: Path) -> None:
+    a = Agent(FakeModel([calls(call("list"))]), ws, Config(max_turns=1))
+    a.run("q")
+    b = Agent.resume(FakeModel(["x"]), a.run_dir)
+    with (a.run_dir / "inbox.jsonl").open("a") as f:
+        f.write(json.dumps({"type": "stop"}) + "\n")
+    b._read_inbox()
+    assert b._stop_requested.is_set()

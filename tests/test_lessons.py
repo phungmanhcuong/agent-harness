@@ -263,7 +263,7 @@ def test_a_code_run_that_fixes_a_failed_check_learns_from_the_real_change(ws: Pa
     assert len(lessons) == 1
     x = lessons[0]
     assert (x["kind"], x["trust"], x["status"]) == ("check_then_fixed", "outside", "new")   # check output is outside text
-    assert "-    return 4.99" in x["evidence"]["fix"] and "+    return 500" in x["evidence"]["fix"]   # the real change, start to end
+    assert "-    return 5.00" in x["evidence"]["fix"] and "+    return 500" in x["evidence"]["fix"]   # what changed after the failure
     assert "5.0" in x["evidence"]["problem"]                                                    # what the check said
     later = Model(["Done: src/money.py:2"])
     Agent(later, ws, Config(mode="code")).run("Change the fee in money.py again.")
@@ -631,3 +631,107 @@ def test_the_check_tool_is_offered_only_with_a_check_command(ws: Path) -> None:
     with_check = Agent(Model(["x"]), ws, Config(mode="code", check="true"))
     without = Agent(Model(["x"]), ws, Config(mode="code"))
     assert "check" in with_check.tools and "check" not in without.tools
+
+
+# -- review round 6 (lessons) -----------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_key_cut_off_by_the_output_limit_is_still_removed(ws: Path) -> None:
+    body = "A" * 1600
+    (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
+    (ws / "leak.py").write_text("print('x' * 50)\nprint('-----BEGIN RSA PRIVATE KEY-----')\nprint('" + body + "')\n"
+                                "print('y' * 600)\nraise SystemExit(1)\n")
+    check = "python3 leak.py"
+    steps = [calls(call("check")), calls(call("read", path="src/money.py"), call("read", path="leak.py")),
+             calls(call("edit", path="src/money.py", old="4.99", new="5")),
+             calls(call("write", path="leak.py", content="print('ok')\n")), "Done: src/money.py:2"]
+    r = Agent(Model(steps, lesson="Amounts are whole cents."), ws, Config(mode="code", check=check)).run("q")
+    assert r.status == DONE and store_for(ws).all()                                  # a lesson was written ...
+    assert all(body[:100] not in json.dumps(x) for x in store_for(ws).all())         # ... without the key
+
+
+def test_a_reapproved_lesson_is_still_compared_with_earlier_runs_without_it(ws: Path) -> None:
+    store = store_for(ws)
+    lid = store.add({"mode": "code", "text": "T", "kind": "person", "trust": "person", "evidence": {}})
+    for i in range(6):
+        store.record_run(f"b{i}", "code", [], "done")            # earlier runs without it: all fine
+    store.set_status(lid, "approved")
+    for i, outcome in enumerate(["failed", "failed", "done", "failed", "failed", "done"]):
+        store.record_run(f"c{i}", "code", [lid], outcome)         # never 3 in a row, but 4 of 6 failed
+    assert store.get(lid)["status"] == "doubtful"  # type: ignore[index]
+
+
+def test_a_store_whose_folder_is_inside_the_project_is_refused(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = ws / ".h"
+    monkeypatch.setenv("HARNESS_HOME", str(home))
+    path = store_for(ws).path
+    path.parent.mkdir(parents=True)
+    outside = tmp_path / "elsewhere.jsonl"
+    outside.write_text("")
+    path.symlink_to(outside)                                       # the file points out of the project; its folder does not
+    events: list[dict[str, Any]] = []
+    Agent(Model(["It is at src/app.py:4."]), ws, Config(), listeners=[lambda lb, row: events.append(row)]).run("q")
+    assert any(e.get("name") == "lessons_unavailable" for e in events)
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_failing_command_that_only_mentions_the_check_is_not_a_check(ws: Path) -> None:
+    (ws / "src" / "money.py").write_text("x = 1\n")
+    steps = [calls(call("shell", command="grep -r pytest src")), calls(call("read", path="src/money.py")),
+             calls(call("edit", path="src/money.py", old="1", new="2")), "Done: src/money.py:1"]
+    events: list[dict[str, Any]] = []
+    Agent(Model(steps), ws, Config(mode="code", check="pytest"), listeners=[lambda lb, row: events.append(row)]).run("q")
+    assert not any(e.get("name") == "self_check_failed" for e in events)
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_refused_check_command_is_not_a_failed_check(ws: Path) -> None:
+    box: list[Agent] = []
+
+    def refuse(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") == "approval_needed" and row.get("kind") == "command":
+            import threading as th
+            import time as clock
+
+            def later() -> None:
+                clock.sleep(0.05)
+                from agent_harness.inbox import Inbox
+                Inbox(box[0].run_dir / "inbox.jsonl").post({"type": "answer", "id": row["id"], "answer": "no"})
+            th.Thread(target=later).start()
+
+    (ws / "src" / "money.py").write_text("x = 1\n")
+    steps = [calls(call("shell", command="python3 -c 1")), "Done: src/money.py:1"]
+    events: list[dict[str, Any]] = []
+    a = Agent(Model(steps), ws, Config(mode="code", ask=True, check="python3 -c 1"), listeners=[refuse, lambda lb, row: events.append(row)])
+    box.append(a)
+    a.run("q")
+    assert not any(e.get("name") == "self_check_failed" for e in events)
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_check_that_fails_once_by_chance_teaches_nothing(ws: Path) -> None:
+    (ws / "src" / "money.py").write_text("x = 1\n")
+    (ws / "once.txt").write_text("")
+    flaky = "python3 -c \"import os; n = os.path.getsize('once.txt'); open('once.txt', 'a').write('x'); assert n > 0\""
+    steps = [calls(call("read", path="src/money.py")), calls(call("edit", path="src/money.py", old="1", new="2")),
+             calls(call("check")), calls(call("check")), "Done: src/money.py:1"]
+    events: list[dict[str, Any]] = []
+    Agent(Model(steps), ws, Config(mode="code", check=flaky), listeners=[lambda lb, row: events.append(row)]).run("q")
+    assert store_for(ws).all() == [] and any(e.get("name") == "lesson_skipped" for e in events)
+
+
+def test_an_empty_reply_is_not_a_failed_check(ws: Path) -> None:
+    m = Model(["", "It is at src/app.py:4."])
+    Agent(m, ws, Config()).run("Where is parse_config?")
+    assert store_for(ws).all() == [] and m.writer_calls == []
+
+
+def test_resuming_with_lessons_off_still_counts_the_result(ws: Path) -> None:
+    store = store_for(ws)
+    lid = store.add({"mode": "explore", "text": "parse_config lives in src/app.py.", "kind": "person", "trust": "person", "evidence": {}})
+    a = Agent(Model([calls(call("list"))]), ws, Config(max_turns=1))
+    a.run("Where is parse_config defined?")
+    Agent.resume(Model(["It is at src/app.py:4."]), a.run_dir, lessons="off").resume_run()
+    x = store.get(lid)
+    assert x is not None and (x["done"], x["failed"]) == (1, 0)

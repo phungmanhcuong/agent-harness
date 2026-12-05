@@ -454,8 +454,8 @@ class LessonStore:
             if x.get("status") not in ("new", "approved"):
                 continue
             since = float(x.get("approved_at", 0) or 0)   # a person's approval starts a fresh count
-            same = [r for r in runs if r.get("mode") == x.get("mode") and float(r.get("at", 0) or 0) >= since]
-            with_it = [r for r in same if x["id"] in r["shown"]]
+            same = [r for r in runs if r.get("mode") == x.get("mode")]
+            with_it = [r for r in same if x["id"] in r["shown"] and float(r.get("at", 0) or 0) >= since]   # its own runs start fresh
             if len(with_it) < 3:
                 continue
             if all(r["outcome"] == "failed" for r in with_it[-3:]):   # the last 3 runs that used it all failed

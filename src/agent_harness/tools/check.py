@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..lessons import redact
 from . import CHECK, Context, Tool, ToolError, fenced
 from .shell import run_command
 
@@ -19,6 +20,7 @@ def _check(ctx: Context, a: dict[str, Any]) -> str:
     if not command:
         raise ToolError("no check command is set for this run")
     code, out = run_command(ctx, str(command), int(ctx.options.get("check_timeout", 600)))
+    out = redact(out)   # secrets out before the cut below
     tail = fenced("command output", out[-TAIL:].strip("\n") or "(no output)")
     if code == 0:
         return f"The check passed (exit code 0).\n{tail}"

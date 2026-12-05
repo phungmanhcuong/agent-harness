@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .lessons import redact
 from .tools import Context, Tool, fenced
 from .tools.files import EDIT_TOOL, LIST_TOOL, READ_TOOL, SEARCH_TOOL, WRITE_TOOL
 from .tools.shell import SHELL_TOOL, run_command
@@ -312,6 +313,7 @@ def _code_check(ctx: Context, answer: str) -> list[str]:
     if not command:
         return []
     code, out = run_command(ctx, str(command), int(ctx.options.get("check_timeout", 600)))
+    out = redact(out)   # secrets out before the cut below: a cut can split one so that no pattern matches it
     ctx.options["check_output"] = out[-CHECK_TAIL:]
     ctx.options["check_code"] = code
     if code == 0:
