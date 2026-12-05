@@ -59,18 +59,16 @@ def _system(system: str, tools: Sequence[dict[str, Any]]) -> str:
 
 
 def parse(data: Any) -> Reply:
-    """A Reply from the structured output; ModelError when it does not have the agreed form."""
-    if not isinstance(data, dict) or not isinstance(data.get("text", ""), str):
-        raise ModelError(f"the model's answer is not the agreed structure: {str(data)[:200]}")
+    """A Reply from the structured output; ModelError when it does not have the agreed form.
+    Nothing is guessed: a missing field must not be read as "no tool calls", which would end the run."""
+    if not isinstance(data, dict) or not isinstance(data.get("text"), str) or not isinstance(data.get("tool_calls"), list):
+        raise ModelError(f"the model's answer is not {{text, tool_calls}}: {str(data)[:200]}")
     out = []
-    raw = data.get("tool_calls") or []
-    if not isinstance(raw, list):
-        raise ModelError("tool_calls is not a list")
-    for i, c in enumerate(raw):
-        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("args", {}), dict):
+    for i, c in enumerate(data["tool_calls"]):
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("args"), dict):
             raise ModelError(f"tool call {i + 1} is not {{name, args}}: {str(c)[:200]}")
-        out.append(ToolCall("", c["name"], c.get("args") or {}))
-    return Reply(str(data.get("text", "")), tuple(out))
+        out.append(ToolCall("", c["name"], c["args"]))
+    return Reply(data["text"], tuple(out))
 
 
 class ClaudeSDKModel:

@@ -31,6 +31,9 @@ task ──► ask the model ──► tool calls? ──yes──► run them �
                               done
 ```
 
+- **Reads and writes per mode, exactly.** `explore`: reads the workspace, writes nothing. `research`: reads and
+  writes its report folder (which `--out` may place outside the workspace), reads the workspace only with
+  `--read-workspace`. `code`: reads and writes the workspace. Every mode can read its own run folder.
 - **A reply without a tool call is the final answer.** 6 of the 10 surveyed coding harnesses end a run this way.
   A separate "finish" tool (cline's option, gemini-cli's sub-agents) adds a call without adding information.
 - **The harness, not the model, decides that the run is done.** This is the main departure from the survey.
@@ -101,8 +104,12 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 2. **Paths.** Every path goes through `os.path.realpath` before it is compared with the allowed folders, so `..`
    and symbolic links cannot leave them. Reads are limited to the workspace; writes to the mode's write folders
    (`explore`: none; `research`: the report folder; `code`: the workspace). `.git/` and `.harness/` are never
-   written by a tool, in any letter case (`.GIT` is `.git` on a macOS disk): a hook written into `.git/hooks`
-   would run outside every rule. The records of other runs under `.harness/` cannot be read.
+   written by the file tools, in any letter case (`.GIT` is `.git` on a macOS disk), and a `.git` folder is
+   protected at any depth (a vendored repository or a submodule has hooks too): a hook written into `.git/hooks`
+   would run outside every rule. The records of other runs under `.harness/` cannot be read; a run can read its
+   own folder there, which holds the large tool results. `edit` and `write` put the new content beside the file
+   and move it into place, so a file is never left half written and a second name for the same content (a hard
+   link) keeps the old content.
    **Research mode reads only its report folder** unless the run is started with `--read-workspace`. Web pages
    are untrusted and can carry instructions; a model that can read private files and fetch any URL can be led to
    send the one through the other.
@@ -112,7 +119,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
    secrets (`*KEY*`, `*TOKEN*`, `AWS_*`, `GH_*` and others) or whose value is a URL with a password are not
    passed on. On macOS the profile also forbids asking the system to start a program (`open`, launchd jobs,
    AppleEvents) and closes the keychain; without that rule a test on this project's own first profile started
-   an application outside the sandbox. On Linux the command gets its own session and process list, so it
+   an application outside the sandbox. It also forbids storing preferences through the system's preference
+   service, which a second test showed to be a way to write outside the write folders. On Linux the command gets its own session and process list, so it
    cannot type into the caller's terminal or read the harness's environment from `/proc`. Without a working sandbox the
    shell tool refuses to run; `--unsafe-shell` turns that off on purpose. 8 of the 10 surveyed coding harnesses
    have no sandbox on the host and rely on asking the user or on matching the command text.
@@ -122,7 +130,11 @@ Rules are enforced in code at three levels. None of them depends on the model ob
   secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude` and others) is blocked; a secret stored
   elsewhere is not.
 - On Linux, `bwrap` can protect `.git/` only when it exists: in a workspace without one, a shell command can
-  create it. On macOS it cannot. The file tools refuse `.git/` on both.
+  create it. On macOS it cannot. The file tools refuse `.git/` on both. A `.git` folder below the top level is
+  protected from the file tools but not from shell commands.
+- A command that starts a background process in a session of its own can leave that process running after
+  the command ends or times out. On Linux it dies with the sandbox; on macOS it stays, still inside the
+  sandbox's rules. The tool itself returns in either case.
 - There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
 - The macOS profile starts from "allow" and forbids what is listed above. A profile that starts from "deny" and
   allows only what a build needs would be stronger; it is not built.
@@ -132,7 +144,9 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 
 `web_fetch` takes only `http` and `https` URLs without a user name, refuses every address that is not public
 (loopback, private ranges, link-local, carrier-grade NAT), follows redirects itself so that every hop gets the
-same check, ignores proxy settings, and connects to exactly the address it checked. The last point closes DNS
+same check, ignores proxy settings, gives one page at most 60 seconds and 2 MB, and connects to exactly the
+address it checked. Page text is returned between two marker lines that carry a one-time code, so a page
+cannot write a line that looks like the end of its own content. The last point closes DNS
 rebinding: a name that answers with a public address for the check and a local one for the fetch. The TLS
 certificate is still checked against the host name. The text of every fetched page is kept in the run folder.
 
@@ -183,9 +197,9 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 
 | Mode | Check | What it does not check |
 |---|---|---|
-| `explore` | The answer has at least one `path:line`, and each one points at a line that exists in a file inside the workspace. | That the line says what the answer claims. |
+| `explore` | The answer has at least one `path:line` or `path:line-line`, and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
 | `research` | `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every source has at least one quote line, `> "sentence" (URL)`, of 25 characters or more, and the quote is found in the stored text of that page (letter case, spacing and typographic quotes are ignored). | That the quote means what the report says it means, or that the other sentences about that source are supported. |
-| `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests: the harness lists the files changed by `edit` and `write` at the end, and reading that list is the user's part. |
+| `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests. The harness lists the files changed by `edit` and `write` at the end; changes made by shell commands are not in that list, so the diff is what to read. |
 
 These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the
 citation from memory, the misquoted figure and the "all tests pass" that was never run. None of the 5 surveyed
@@ -207,7 +221,9 @@ pi use the same kind of file.
 `harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. A tool call that was cut
 off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
 result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
-changed. Fetched pages and their text are remembered. Turn and token limits start again from zero.
+changed. Fetched pages and their text are remembered. Token counts continue, so a run that stopped at its
+token limit needs a higher `--max-tokens` to go on; the turn limit counts from the resume. A last line that
+was cut while being written is removed first; any other damaged line is reported with its number.
 
 ## Not built
 

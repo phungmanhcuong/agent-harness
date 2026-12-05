@@ -15,12 +15,20 @@ from .modes import MODES
 
 def fake_from_file(path: str) -> FakeModel:
     """A script for offline runs: a JSON list; each step is a text, or {"text": ..., "tool_calls": [{"name":..., "args":...}]}."""
-    steps: list[Reply | str] = []
-    for s in json.loads(Path(path).read_text(encoding="utf-8")):
-        if isinstance(s, str):
-            steps.append(s)
-        else:
-            steps.append(Reply(s.get("text", ""), tuple(ToolCall("", c["name"], c.get("args", {})) for c in s.get("tool_calls", []))))
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise ValueError("the top level must be a list of steps")
+        steps: list[Reply | str] = []
+        for n, s in enumerate(data, 1):
+            if isinstance(s, str):
+                steps.append(s)
+            elif isinstance(s, dict):
+                steps.append(Reply(str(s.get("text", "")), tuple(ToolCall("", str(c["name"]), dict(c.get("args", {}))) for c in s.get("tool_calls", []))))
+            else:
+                raise ValueError(f"step {n} is neither a text nor an object")
+    except (OSError, KeyError, TypeError, AttributeError, ValueError) as e:
+        raise ValueError(f"bad model script {path}: {type(e).__name__}: {e}") from e
     return FakeModel(steps)
 
 
@@ -50,7 +58,7 @@ def parser() -> argparse.ArgumentParser:
         m.add_argument("--dir", default=".", help="the workspace folder (default: the current folder)")
         _common(m)
         if mode == "research":
-            m.add_argument("--out", default="", help="folder for the report (default: <dir>/reports/<run>)")
+            m.add_argument("--out", default="", help="folder that gets the report file report.md (default: <dir>/reports/<run>)")
             m.add_argument("--read-workspace", action="store_true",
                            help="let the agent read the files in --dir (off by default: web pages are untrusted, and what it can read it can leak)")
         if mode == "code":
@@ -63,16 +71,19 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def report(result: Result, out: object = None) -> None:
-    w = out or sys.stdout
-    print(result.answer, file=w)  # type: ignore[arg-type]
+def report(result: Result, config: Config) -> None:
+    print(result.answer)
     u = result.usage
+    err = sys.stderr
     print(f"\n[{result.status}] {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens, "
-          f"{u.compactions} compactions. Run folder: {result.run_dir}", file=sys.stderr)
-    if result.changed:
-        print(f"  Files changed by edit and write (shell commands are not tracked): {', '.join(result.changed)}", file=sys.stderr)
+          f"{u.compactions} compactions. Run folder: {result.run_dir}", file=err)
+    if config.mode == "code":
+        print(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not tracked; "
+              "look at the diff.", file=err)
+        if not config.check:
+            print("  No check command was given (--check), so nothing verified this run.", file=err)
     for problem in result.problems:
-        print(f"  - {problem}", file=sys.stderr)
+        print(f"  - {problem}", file=err)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -81,7 +92,9 @@ def main(argv: list[str] | None = None) -> int:
         model = make_model(a.model, a.allow_api_key)
         changes = {k: v for k, v in (("max_turns", a.max_turns), ("max_tokens", a.max_tokens)) if v is not None}
         if a.command == "resume":
-            result = Agent.resume(model, a.run_dir, **changes).resume_run()
+            agent = Agent.resume(model, a.run_dir, **changes)
+            config = agent.config
+            result = agent.resume_run()
         else:
             config = Config(mode=a.command, **changes)
             if a.command == "research":
@@ -94,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, ModelError, OSError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 2
-    report(result)
+    report(result, config)
     return 0 if result.ok else 1
 
 

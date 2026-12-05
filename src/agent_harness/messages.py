@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+def _text(value: Any) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"expected text, got {type(value).__name__}")
+    return value
+
+
 @dataclass(frozen=True)
 class ToolCall:
     id: str
@@ -44,7 +50,7 @@ class Message:
             role=str(d["role"]),
             text=str(d.get("text", "")),
             tool_calls=tuple(
-                ToolCall(str(c["id"]), str(c["name"]), dict(c.get("args") or {}))
+                ToolCall(_text(c["id"]), _text(c["name"]), dict(c.get("args") or {}))
                 for c in d.get("tool_calls", [])
             ),
             tool_call_id=str(d.get("tool_call_id", "")),

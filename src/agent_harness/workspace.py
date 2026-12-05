@@ -28,9 +28,11 @@ def _protected(full: Path, root: Path) -> str:
     case (the macOS default) .GIT and .git are the same folder."""
     if not _inside(full, root):
         return ""
-    parts = full.relative_to(root).parts
-    first = parts[0].casefold() if parts else ""
-    return first if first in PROTECTED_DIRS else ""
+    parts = [x.casefold() for x in full.relative_to(root).parts]
+    if parts and parts[0] == ".harness":
+        return ".harness"
+    # .git at any depth: a vendored repository or a submodule has hooks and a config too.
+    return ".git" if ".git" in parts else ""
 
 
 @dataclass(frozen=True)

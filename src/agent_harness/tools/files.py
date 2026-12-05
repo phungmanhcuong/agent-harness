@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,20 @@ def _text(full: Path, shown: str) -> str:
     if b"\x00" in data[:8192]:
         raise ToolError(f"binary file: {shown}")
     return data.decode("utf-8", errors="replace")
+
+
+def _replace(full: Path, data: bytes) -> None:
+    """Write the new content beside the file and move it into place. The file is never seen half
+    written, and another name for the same content (a hard link, possibly outside the workspace)
+    keeps the old content."""
+    tmp = full.with_name(f".{full.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_bytes(data)
+        if full.exists():
+            shutil.copymode(full, tmp)
+        os.replace(tmp, full)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _stamp(full: Path) -> tuple[int, int]:
@@ -67,7 +82,12 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
     pattern = a.get("glob", "")
     out: list[str] = []
     if pattern:
-        found = sorted(p for p in full.glob(pattern) if not (set(p.relative_to(full).parts) & SKIP_DIRS))
+        if pattern.startswith(("/", "~")) or ".." in Path(pattern).parts:
+            raise ToolError(f"the glob must be relative and without '..': {pattern}")
+        try:
+            found = sorted(p for p in full.glob(pattern) if not (set(p.relative_to(full).parts) & SKIP_DIRS))
+        except (ValueError, NotImplementedError, OSError) as e:
+            raise ToolError(f"bad glob '{pattern}': {e}") from e
         for p in found:
             # glob can follow a symlink out of the workspace; show only what read would accept.
             try:
@@ -139,7 +159,7 @@ def _edit(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError(f"old text not found in {shown}; it must match exactly, with its whitespace")
     if count > 1 and not a.get("replace_all"):
         raise ToolError(f"old text is found {count} times in {shown}; add lines around it to make it unique, or set replace_all")
-    full.write_bytes((text.replace(old, new) if a.get("replace_all") else text.replace(old, new, 1)).encode("utf-8"))
+    _replace(full, (text.replace(old, new) if a.get("replace_all") else text.replace(old, new, 1)).encode("utf-8"))
     ctx.seen[str(full)] = _stamp(full)
     ctx.changed.add(shown)
     return f"edited {shown}: {count if a.get('replace_all') else 1} replacement(s)"
@@ -154,7 +174,7 @@ def _write(ctx: Context, a: dict[str, Any]) -> str:
     if existed:
         _must_be_current(ctx, full, shown)
     full.parent.mkdir(parents=True, exist_ok=True)
-    full.write_bytes(a["content"].encode("utf-8"))
+    _replace(full, a["content"].encode("utf-8"))
     ctx.seen[str(full)] = _stamp(full)
     ctx.changed.add(shown)
     return f"{'replaced' if existed else 'created'} {shown} ({len(a['content'].splitlines())} lines)"

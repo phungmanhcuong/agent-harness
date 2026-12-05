@@ -2,13 +2,13 @@
 
 A small agent harness in Python with three modes: **explore** a code base, **research** a question from web
 sources, and change **code** in a sandbox. In each mode the harness, not the model, decides when the work is
-done, with a check the model cannot talk its way past.
+done, with a check in code instead of the model's word.
 
 | Mode | You ask | The agent may change | The run is done when |
 |---|---|---|---|
 | `explore` | a question about a code base | nothing | every `path:line` in the answer exists |
 | `research` | a question to answer from sources | only its report folder | every source in the report was fetched in this run and is quoted word for word |
-| `code` | a change to make | only the workspace, in a sandbox | your check command exits with 0 |
+| `code` | a change to make | only the workspace, in a sandbox | your check command exits with 0 (no `--check`, no check) |
 
 It is about 1,200 statements with no dependency besides the model client. It was built after reading the source
 of 16 open-source harnesses; what each one does is in [docs/survey.md](docs/survey.md), and the choices made here
@@ -39,8 +39,9 @@ The answer is printed to standard output. A status line goes to standard error:
 [done] 3 model calls, 4 tool calls, 86638 tokens, 0 compactions. Run folder: .../.harness/runs/20261205-150504-explore
 ```
 
-The exit code is 0 for `done`, 1 for any other end (`check_failed`, `turn_limit`, `token_limit`, `stuck`,
-`model_error`) and 2 for a wrong call.
+The exit code is 0 for `done`, 1 for any other end of a run (`check_failed`, `turn_limit`, `token_limit`,
+`stuck`, `model_error`) and 2 when the run could not start or be recorded (a wrong option, a folder that does
+not exist, no model login, a disk error).
 
 ## Options
 
@@ -50,14 +51,15 @@ The exit code is 0 for `done`, 1 for any other end (`check_failed`, `turn_limit`
 | `--model NAME` | all | `claude` (the Claude Code default), a model id, or `fake:script.json` for an offline run |
 | `--max-turns N` | all | model calls before the run stops; default 50 |
 | `--max-tokens N` | all | tokens for the whole run, sub-agents included; default 3,000,000 |
-| `--out DIR` | research | where the report goes |
+| `--out DIR` | research | the folder that gets `report.md`; default `<dir>/reports/<run>` |
 | `--read-workspace` | research | let the agent read the files in `--dir`; off by default |
-| `--check CMD` | code | a command that must exit with 0 |
+| `--check CMD` | code | a command that must exit with 0. Optional: without it nothing verifies the run, and the status line says so |
 | `--net` | code | let shell commands use the network |
 | `--unsafe-shell` | code | run shell commands without a sandbox |
 | `--allow-api-key` | all | run although `ANTHROPIC_API_KEY` is set (calls are then billed to that key) |
 
-`harness resume RUN_DIR` continues a run that was interrupted or hit a limit.
+`uv run harness resume RUN_DIR` continues a run that was interrupted or hit a limit. It takes `--model`,
+`--allow-api-key`, `--max-turns` and `--max-tokens`; everything else comes from the run's record.
 
 ## What the agent can and cannot do
 
@@ -68,7 +70,9 @@ The exit code is 0 for `done`, 1 for any other end (`check_failed`, `turn_limit`
 - **code:** read, list and search as in explore, plus edit and write inside the workspace and a shell. The shell runs in the
   operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): it cannot write outside the workspace, has no
   network unless you pass `--net`, and does not get environment variables that look like secrets.
-- In every mode `.git/` and `.harness/` are never written by a tool, and sub-agents can only read.
+- In every mode the file tools (`edit`, `write`) never write into `.git/` or `.harness/`, and sub-agents can only
+  read. Shell commands are kept out of both by the sandbox, with one gap on Linux: a `.git/` folder that does
+  not exist yet can be created. With `--unsafe-shell` there is no sandbox and none of this holds for commands.
 
 Limits you should know: the shell can still *read* most of your home folder (well-known secret locations are
 blocked, others are not); nothing asks for your approval during a run; and web pages are untrusted input that a

@@ -59,7 +59,7 @@ def test_load_rejects_a_file_that_is_not_a_transcript(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no start line"):
         load(tmp_path / "t.jsonl")
     (tmp_path / "u.jsonl").write_text('not json\n{"type": "start"}\n')
-    with pytest.raises(ValueError, match="line 1 is not JSON"):
+    with pytest.raises(ValueError, match="line 1 is damaged"):
         load(tmp_path / "u.jsonl")
 
 

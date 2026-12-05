@@ -18,9 +18,10 @@ from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode
 from .tools import PARALLEL_KINDS, SPAWN, Context, Tool, ToolError, check_args, params
 from .tools.web import load_page
-from .transcript import Transcript, load
+from .transcript import Transcript, load, repair
 from .workspace import Denied, Workspace
 
+SMALL = 1000   # estimated tokens: below this a conversation says nothing about the token factor
 DONE, CHECK_FAILED, TURN_LIMIT, TOKEN_LIMIT, MODEL_ERROR, STUCK = "done", "check_failed", "turn_limit", "token_limit", "model_error", "stuck"
 
 
@@ -107,6 +108,7 @@ class Agent:
         )
         base = _tools if _tools is not None else (*self.mode.tools, SPAWN_TOOL)
         self.tools: dict[str, Tool] = {t.name: t for t in base}
+        self.name = "" if _parent is None else _name    # "" for the main agent, "sub-N" for a sub-agent
         self.transcript = Transcript(self.run_dir / f"{_name}.jsonl")
         self.usage = Usage()
         self.messages: list[Message] = []
@@ -116,6 +118,8 @@ class Agent:
         self._logged_fetched: set[str] = set()
         self._finished: dict[str, Any] | None = None
         self._factor = 1.0          # real tokens per estimated token, learned from the model's own counts
+        self._overhead: int | None = None   # tokens every call costs besides the conversation (system text, tool descriptions)
+        self._keys: dict[str, str] = {}     # tool call id -> fingerprint of the call and its full result
         self._compact_floor = 0     # the size right after the last compaction
         self._repeats: dict[str, int] = {}
 
@@ -142,6 +146,7 @@ class Agent:
     def resume(cls, model: Model, run_dir: Path | str, **changes: Any) -> Agent:
         """An agent that continues the run recorded in run_dir. Call .resume_run() on it."""
         run_dir = Path(run_dir).resolve()
+        repair(run_dir / "transcript.jsonl")
         loaded = load(run_dir / "transcript.jsonl")
         saved = dict(loaded.start.get("config", {}))
         saved.update(changes)
@@ -156,6 +161,9 @@ class Agent:
         agent._logged_fetched |= loaded.fetched
         agent._finished = loaded.end
         agent._subs = len(list(run_dir.glob("sub-*.jsonl")))
+        counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions")
+        for k in counted:
+            setattr(agent.usage, k, int(loaded.usage.get(k, 0)))
         for url in loaded.fetched:
             page = load_page(run_dir, url)
             if page is not None:
@@ -219,7 +227,7 @@ class Agent:
             worst = 0
             for i, (tc, m) in enumerate(zip(calls, results, strict=True)):
                 # The same call with the same result, however many other calls came between.
-                key = hashlib.sha256(json.dumps([tc.name, tc.args, m.text], sort_keys=True, default=str).encode()).hexdigest()
+                key = self._keys.pop(tc.id)
                 n = self._repeats[key] = self._repeats.get(key, 0) + 1
                 worst = max(worst, n)
                 if n >= 3:
@@ -241,7 +249,7 @@ class Agent:
 
     def _add(self, m: Message) -> None:
         self.messages.append(m)
-        self.transcript.message(m)
+        self.transcript.message(m, {k: v for k, v in asdict(self.usage).items() if k != "extra"} if m.role == "assistant" else None)
 
     def _drain_steering(self) -> None:
         with self._lock:
@@ -278,13 +286,18 @@ class Agent:
                 error = e
                 self.transcript.event("model_error", attempt=attempt + 1, error=str(e))
                 continue
-            estimate = context.size(self.messages) + context.tokens(self.system())
+            size = context.size(self.messages)
             if not reply.input_tokens and not reply.output_tokens:  # a model that reports no usage
-                reply = Reply(reply.text, reply.tool_calls, context.size(self.messages), context.tokens(reply.text))
+                reply = Reply(reply.text, reply.tool_calls, size, context.tokens(reply.text))
             elif reply.input_tokens:
-                # The 4-characters rule can be far off (code, JSON, other scripts). The model's own count
-                # of this call says by how much; the next size checks use it.
-                self._factor = min(6.0, max(1.0, reply.input_tokens / max(1, estimate)))
+                # The 4-characters rule can be far off (code, JSON, other scripts). The model's own count says
+                # by how much. A call costs a fixed part (system text, tool descriptions) plus the conversation:
+                # the fixed part is learned while the conversation is still small, the factor once it is not.
+                if self._overhead is None:
+                    fixed = context.tokens(self.system()) + context.tokens(json.dumps(specs))
+                    self._overhead = max(fixed, reply.input_tokens - size) if size < SMALL else fixed
+                elif size >= SMALL:
+                    self._factor = min(6.0, max(1.0, (reply.input_tokens - self._overhead) / size))
             self._count(reply)
             return reply
         assert error is not None
@@ -293,24 +306,26 @@ class Agent:
     def _maybe_compact(self) -> None:
         c = self.config
         f = self._factor
+        room = max(c.window // 10, c.window - (self._overhead or 0))   # what the conversation itself may use
         now = context.size(self.messages)
-        limit = c.window * context.COMPACT_AT / f
+        limit = room * context.COMPACT_AT / f
         # After a compaction that could not get under the limit (a huge task text, say), wait until the
         # conversation has grown again instead of paying for a new attempt every turn.
         if now <= max(limit, self._compact_floor * context.REGROW):
             return
-        cut = context.split_point(self.messages, int(c.window * context.KEEP_TAIL_SHARE / f))
-        shorter: list[Message] | None = context.mask(self.messages, cut)
-        assert shorter is not None
-        how = "results_left_out"
-        if context.size(shorter) > c.window * context.MASK_ENOUGH / f:
+        cut = context.split_point(self.messages, int(room * context.KEEP_TAIL_SHARE / f))
+        masked = context.mask(self.messages, cut)
+        shorter, how = masked, "results_left_out"
+        if context.size(masked) > room * context.MASK_ENOUGH / f:
+            # The summary is written from the real results, not from the placeholders.
             try:
-                shorter = context.compact(shorter, _Counted(self), int(c.window / f), cut)
-                how = "summary"
+                summarised = context.compact(self.messages, _Counted(self), int(room / f), cut)
             except ModelError as e:
                 self.transcript.event("compaction_failed", error=str(e))
-                shorter = None
-        if shorter is None or context.size(shorter) >= now:
+                summarised = None
+            if summarised is not None and context.size(summarised) < context.size(masked):
+                shorter, how = summarised, "summary"
+        if context.size(shorter) >= now:
             self._compact_floor = now
             return
         self.messages = shorter
@@ -361,8 +376,10 @@ class Agent:
                 text = f"{type(e).__name__}: {e}"
         if error:
             text = "ERROR: " + text
-        text = context.spill(text, self.run_dir / "outputs", f"{tc.id}-{tc.name}.txt",
-                             self.ctx.workspace.show(self.run_dir / "outputs" / f"{tc.id}-{tc.name}.txt"))
+        with self._lock:   # the fingerprint is of the full result, before a large one is moved to a file
+            self._keys[tc.id] = hashlib.sha256(json.dumps([tc.name, tc.args, text], sort_keys=True, default=str).encode()).hexdigest()
+        name = f"{self.name}-{tc.id}-{tc.name}.txt".lstrip("-")   # sub-agents share the run folder, so their name is part of it
+        text = context.spill(text, self.run_dir / "outputs", name, self.ctx.workspace.show(self.run_dir / "outputs" / name))
         return Message("tool", text, tool_call_id=tc.id, tool_name=tc.name, is_error=error)
 
     def spawn(self, task: str) -> str:

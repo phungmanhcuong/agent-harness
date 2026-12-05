@@ -59,12 +59,32 @@ class Mode:
     end_check: Callable[[Context, str], list[str]]
 
 
-_REF = re.compile(r"(?<![\w/.:-])((?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z][\w+-]*):(\d+)")
+_REF = re.compile(r"(?<![\w/.:@-])((?:\.{0,2}/)?(?:[\w.@+-]+/)*[\w.@+-]+):(\d+)(?:-(\d+))?")
+_PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
+_HOST_ENDS = frozenset({"com", "org", "net", "io", "dev", "ai", "co", "edu", "gov", "app", "local", "internal", "test"})
 _URL = re.compile(r"https?://[^\s<>\[\]\"'`|\\^{}]+")
 
 
+def _file_like(path: str) -> bool:
+    """Is this token a file path, and not a time (10:30), a version, or a host with a port?"""
+    name = path.rsplit("/", 1)[-1]
+    if "/" not in path and "." in name and name.rsplit(".", 1)[-1].lower() in _HOST_ENDS and not name.startswith("."):
+        return False   # api.example.com:8443
+    return "/" in path or name.startswith(".") or name.lower() in _PLAIN_NAMES or bool(re.search(r"\.[A-Za-z][\w+-]*$", name))
+
+
+def _refs(text: str) -> list[tuple[str, int, int]]:
+    """(path, first line, last line) for every path:line or path:line-line in the text."""
+    out = []
+    for m in _REF.finditer(text):
+        if _file_like(m.group(1)):
+            first = int(m.group(2))
+            out.append((m.group(1), first, int(m.group(3)) if m.group(3) else first))
+    return out
+
+
 def references(text: str) -> list[tuple[str, int]]:
-    return [(m.group(1), int(m.group(2))) for m in _REF.finditer(text)]
+    return [(path, first) for path, first, _ in _refs(text)]
 
 
 def urls(text: str) -> list[str]:
@@ -78,22 +98,23 @@ def urls(text: str) -> list[str]:
 
 
 def _explore_check(ctx: Context, answer: str) -> list[str]:
-    refs = references(answer)
+    refs = _refs(answer)
     if not refs:
         return ["The answer has no path:line reference. Support each statement with one (for example src/app.py:42)."]
     problems = []
-    for path, line in dict.fromkeys(refs):
+    for path, first, last in dict.fromkeys(refs):
+        shown = f"{path}:{first}" + (f"-{last}" if last != first else "")
         try:
             full = ctx.workspace.readable(path)
         except Denied:
-            problems.append(f"{path}:{line}: the path is outside the workspace")
+            problems.append(f"{shown}: the path is outside the workspace (give paths relative to the workspace)")
             continue
         if not full.is_file():
-            problems.append(f"{path}:{line}: no such file (give the path relative to the workspace)")
+            problems.append(f"{shown}: no such file (give the path relative to the workspace)")
             continue
         count = len(full.read_bytes().decode("utf-8", errors="replace").splitlines())
-        if not 1 <= line <= count:
-            problems.append(f"{path}:{line}: the file has {count} lines")
+        if not 1 <= first <= last <= count:
+            problems.append(f"{shown}: the file has {count} lines")
     return problems
 
 
@@ -102,7 +123,8 @@ def report_path(ctx: Context) -> Path:
 
 
 MIN_QUOTE = 25
-_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+_FENCED = re.compile(r"```.*?```", re.S)
+_INLINE = re.compile(r"`[^`\n]*`")
 _LINK_MARK = re.compile(r"<https?://[^>\s]*>")
 _FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
 
@@ -110,12 +132,13 @@ _FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"
 def fold(text: str) -> str:
     """Text as it is compared for the quote check: no link marks, no markdown emphasis, one kind of
     quotation mark and dash, lower case, single spaces."""
-    text = _LINK_MARK.sub(" ", text).translate(_FOLD).replace("*", "").replace("_", "")
+    text = _LINK_MARK.sub(" ", text).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
 def quotes(report: str) -> list[tuple[str, str]]:
-    """(quote, url) for every quote line of the report: a line that starts with '>' and has a URL."""
+    """(quote, url) for every quote line of the report: a line that starts with '>' and has a URL.
+    The URL at the end of the line is the source; a link inside the quoted words belongs to the quote."""
     out = []
     for line in report.splitlines():
         if not line.lstrip().startswith(">"):
@@ -123,12 +146,14 @@ def quotes(report: str) -> list[tuple[str, str]]:
         found = urls(line)
         if not found:
             continue
+        source = found[-1]
         text = line.lstrip().lstrip(">")
-        text = re.sub(r"\[([^\]]*)\]\(\s*https?://[^)]*\)", " ", text)  # [label](url)
-        for u in found:
-            text = text.replace(u, " ")
+        text = re.sub(r"\[([^\]]*)\]\(\s*" + re.escape(source) + r"[^)]*\)", " ", text)  # [label](source)
+        cut = text.rfind(source)
+        if cut != -1:
+            text = text[:cut]
         text = fold(text).strip(" \"'()[]<>-:;,.")
-        out.append((text, found[0]))
+        out.append((text, source))
     return out
 
 
@@ -137,14 +162,22 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
     shown = ctx.workspace.show(report)
     if not report.is_file():
         return [f"There is no report at {shown}. Write it with the write tool."]
-    text = _CODE.sub(" ", report.read_text(encoding="utf-8", errors="replace"))  # a URL inside code is not a citation
-    cited = list(dict.fromkeys(urls(text)))
+    text = _FENCED.sub(" ", report.read_text(encoding="utf-8", errors="replace"))  # a URL inside code is not a citation
+    pairs = quotes(text)
+    # What counts as cited: every URL outside code, except links that are part of a quoted sentence.
+    cited: list[str] = []
+    for line in text.splitlines():
+        found = urls(_INLINE.sub(" ", line))
+        if line.lstrip().startswith(">") and found:
+            found = found[-1:]
+        cited += found
+    cited = list(dict.fromkeys(cited))
     if not cited:
         return [f"The report at {shown} cites no URL. Every claim needs the URL of a page fetched in this run."]
     problems = [f"Cited in the report but never fetched in this run: {u} (fetch it and check the claim, or remove the claim)"
                 for u in cited if norm_url(u) not in ctx.fetched]
     backed: set[str] = set()
-    for quote, url in quotes(text):
+    for quote, url in pairs:
         key = norm_url(url)
         page = ctx.pages.get(key)
         if page is None:

@@ -25,7 +25,8 @@ DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 MAX_OUTPUT = 30_000
 # Variables with these words in the name are not passed to the command.
-SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "COOKIE", "SESSION")
+SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "COOKIE", "SESSION", "DSN")
+SECRET_NAME = re.compile(r"AUTH(?!OR)|_PWD$")
 SECRET_PREFIXES = ("AWS_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_", "GOOGLE_", "AZURE_", "SSH_")
 # Read access to these is denied inside the sandbox (best effort; the home folder as a whole stays readable).
 SECRET_PATHS = (".ssh", ".aws", ".gnupg", ".netrc", ".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile",
@@ -33,14 +34,14 @@ SECRET_PATHS = (".ssh", ".aws", ".gnupg", ".netrc", ".zshrc", ".zshenv", ".zprof
                 ".npmrc", ".pypirc", ".kube", ".git-credentials", "Library/Keychains", "Library/Cookies")
 
 
-_URL_WITH_PASSWORD = re.compile(r"://[^/@\s:]+:[^/@\s]+@")
+_URL_WITH_PASSWORD = re.compile(r"://[^/@\s]+@")   # user:password@ or token@ before the host
 
 
 def clean_env(env: dict[str, str]) -> dict[str, str]:
     out = {}
     for k, v in env.items():
         up = k.upper()
-        if any(w in up for w in SECRET_WORDS) or up.startswith(SECRET_PREFIXES) or _URL_WITH_PASSWORD.search(v):
+        if any(w in up for w in SECRET_WORDS) or SECRET_NAME.search(up) or up.startswith(SECRET_PREFIXES) or _URL_WITH_PASSWORD.search(v):
             continue
         out[k] = v
     return out
@@ -83,9 +84,10 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         for s in SECRET_PATHS:
             rules.append(f"(deny file-read* (subpath {_q(home / s)}))")
         # Asking the system to start a program (open, launchd jobs, AppleEvents to other programs) would
-        # run it outside this sandbox. The keychain is closed as well.
+        # run it outside this sandbox; asking it to store a preference would write outside the write
+        # folders. The keychain is closed as well.
         rules += [
-            "(deny lsopen)", "(deny job-creation)", "(deny appleevent-send)",
+            "(deny lsopen)", "(deny job-creation)", "(deny appleevent-send)", "(deny user-preference-write)",
             '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.open")'
             ' (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))',
         ]
@@ -136,21 +138,31 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
             argv = sandbox_command(command, ws.root, ws.write_roots, Path(os.path.realpath(tmp)), bool(ctx.options.get("net")))
         env = clean_env(dict(os.environ))
         env.update({"TMPDIR": str(tmp), "HARNESS": "1"})
-        proc = subprocess.Popen(
-            argv, cwd=ws.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, start_new_session=True,
-        )
-        try:
-            raw, _ = proc.communicate(timeout=timeout)
-            code: int | None = proc.returncode
-        except subprocess.TimeoutExpired:
-            # The whole process group: a child that outlives the shell would keep the pipe open.
+        # Output goes to a file, not a pipe: a child that outlives the command cannot hold the tool by
+        # keeping a pipe open, and a flood of output does not sit in memory.
+        with tempfile.TemporaryFile() as out:
+            proc = subprocess.Popen(argv, cwd=ws.root, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                code: int | None = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                code = None
+            # The whole process group, also after a normal end: a background child must not live on.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
-            raw, _ = proc.communicate()
-            code = None
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            size = out.seek(0, os.SEEK_END)
+            out.seek(0)
+            if size <= 2 * MAX_OUTPUT * 4:
+                raw = out.read()
+            else:  # only the two ends are needed
+                head = out.read(MAX_OUTPUT * 4)
+                out.seek(size - MAX_OUTPUT * 4)
+                raw = head + b"\n[...]\n" + out.read()
         return code, _cut(raw.decode("utf-8", errors="replace"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
