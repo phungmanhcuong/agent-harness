@@ -21,7 +21,7 @@ ANSWER = "parse_config is defined at src/app.py:4"
 
 @pytest.fixture
 def page(ws: Path) -> Iterator[tuple[WebPage, Agent]]:
-    agent = Agent(FakeModel([calls(call("list"), text="Looking ‮round."), ANSWER]), ws, Config())
+    agent = Agent(FakeModel([calls(call("list"), text="Looking \u202eround."), ANSWER]), ws, Config())
     agent.run("Where is parse_config?")
     web = WebPage(agent.run_dir)
     web.start()

@@ -91,7 +91,7 @@ def _refs(text: str, exists: Callable[[str], bool] | None = None) -> list[tuple[
     return out
 
 
-_TEST_NAME = re.compile(r"(^test_.*|.*_test\.\w+|.*\.(spec|test)\.\w+|conftest\.py)$")
+_TEST_NAME = re.compile(r"^(?:test_.*|.*_test\.\w+|.*\.(?:spec|test)\.\w+|conftest\.py)$")
 
 
 def looks_like_test(path: str) -> bool:

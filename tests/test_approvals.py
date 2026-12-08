@@ -112,7 +112,7 @@ def test_nobody_asked_when_ask_is_off_or_outside_code_mode(ws: Path) -> None:
 
 
 def test_invisible_characters_are_shown_plainly() -> None:
-    assert visible("rm -rf /tmp/x‮#; echo ok") == "rm -rf /tmp/x⟨U+202E⟩#; echo ok"
+    assert visible("rm -rf /tmp/x\u202e#; echo ok") == "rm -rf /tmp/x⟨U+202E⟩#; echo ok"
     assert visible("a\tb\x1b[31mred\x00") == "a\tb⟨ESC⟩[31mred⟨U+0000⟩"
     assert visible("plain text, é and 日本") == "plain text, é and 日本"
 
