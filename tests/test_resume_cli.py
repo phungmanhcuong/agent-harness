@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -133,3 +134,10 @@ def test_sdk_model_turns_any_failure_into_a_model_error(monkeypatch: pytest.Monk
     monkeypatch.setattr(m, "_call", broken)
     with pytest.raises(ModelError, match="RuntimeError: cli not found"):
         m.complete("s", [Message("user", "x")], [])
+
+
+def test_a_missing_client_is_named_before_the_run_starts(ws: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)   # as after `uv sync` without `--extra claude`
+    assert main(["explore", "q", "--dir", str(ws)]) == 2
+    err = capsys.readouterr().err
+    assert "uv sync --extra claude" in err and len(err.splitlines()) == 1 and not (ws / ".harness").exists()

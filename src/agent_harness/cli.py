@@ -11,6 +11,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable, Iterator
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,9 @@ def _after(seconds: float, reply: Reply) -> Callable[[object], Reply]:
 def make_model(name: str, allow_api_key: bool) -> Model:
     if name.startswith("fake:"):
         return fake_from_file(name[5:])
+    if find_spec("claude_agent_sdk") is None:
+        raise ModelError("the Claude client is not installed. In the repository: uv sync --extra claude. "
+                         'For a harness command on your path: uv tool install ".[claude]"')
     from .claude_sdk import ClaudeSDKModel
 
     return ClaudeSDKModel(None if name == "claude" else name, allow_api_key=allow_api_key)
