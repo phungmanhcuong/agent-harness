@@ -48,6 +48,11 @@ No lesson is written when:
 - the "failure" was an empty reply, or a check that never ran (refused, paused) or that you stopped with Ctrl-C;
 - the writer answers `NONE`, or its lesson fails the filter below.
 
+Some lessons are missed: a fix made by a command (a formatter, a generator) is not seen as one; checks teach nothing in a
+run that also wrote or changed a test, or in a project that holds another git repository (a submodule, a vendored one),
+whose files are not tracked; and a check run in the shell counts only when nothing follows it (`pytest; echo $?` hides
+the result), while the `check` tool always counts.
+
 One extra model call writes each lesson, at most 3 per run. The same lesson twice, word for word, is kept once, with a
 count.
 
@@ -63,10 +68,11 @@ count.
 
 - Kept outside the project, in `~/.local/share/agent-harness/lessons/` (or `$HARNESS_HOME/lessons/`), one file per
   project folder. A cloned repository cannot ship lessons, and the agent cannot change them. If the store would be
-  inside the project (for example `HARNESS_HOME` points there), lessons are turned off for the run.
+  inside the project (for example `HARNESS_HOME` points there), lessons are turned off for the run. The file belongs to
+  the path: a project that moves leaves its lessons behind, and another project at the same path gets them too.
 - Secrets are removed before anything is stored: keys and tokens of the common services, private keys (also cut
-  ones), passwords in `name=value`, `"name": "value"` and URL form, `--password x`, "the password is x1", Bearer and Basic
-  logins.
+  ones), passwords in `name=value`, `"name": "value"` and URL form, `--password x`, "the password is x1", Bearer and
+  Basic logins. This is a filter, not a guarantee: do not type a secret into a message.
 - A lesson with a link, with instructions about the model's rules ("ignore previous ..."), or with a way to switch
   off a check (`--no-verify`, `verify=False`, `curl | sh`) is refused.
 
@@ -108,8 +114,9 @@ same filter. Evidence from check output never reaches the prompt. You see `📚 
   with its last result; a run stopped by you does not count.
 - **Doubtful.** Once at least 3 runs have used a lesson, it becomes `doubtful` (and is no longer used) when the last
   3 runs that used it all failed, or when the runs that used it failed 34 percentage points more often than runs of
-  the same mode without it (and at least 2 of them failed). The end of that run says so. Approving it again starts its own
-  count afresh.
+  the same mode without it (and at least 2 of them failed). The end of that run says so. Approving it again starts its
+  own count afresh (the list goes on showing all runs). Runs with `--no-lessons` are not counted, so where every run
+  shows all lessons (5 or fewer), a lesson is compared only with the runs from before it was written.
 - **Review.** When a lesson is retired, deleted or becomes doubtful, every lesson written in a run that used it goes to
   `review`, all the way down, because it may have copied the mistake.
 - **Deleting** removes the text and evidence but keeps the id, so a later lesson never inherits its counts.
@@ -151,4 +158,6 @@ test on the 10 project differences.
 not go below p = 0.5; that limit was written down before the run. What it does show: the whole path works with a real
 model, from a mistake the agent caught itself, to a lesson, to a later task done right, in one of two projects.
 
-Limits: one model, small tasks written by the same person as the harness, one run per task.
+Limits: one model, small tasks written by the same person as the harness, one run per task. The placebo arm ran only
+while there were no lessons yet, so nothing here says whether the right lesson helped or any note would have. Two control
+tasks were run with a lesson shown. Lessons from your own corrections were not tested.
