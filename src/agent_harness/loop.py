@@ -71,6 +71,7 @@ class Result:
     changes: list[dict[str, Any]] | None = None         # every file the run changed, from the snapshots; None if not known
     repositories: list[str] = field(default_factory=list)   # folders that are separate repositories: not in the snapshots
     ignored: list[str] = field(default_factory=list)        # changed files that git ignores: not in the snapshots
+    check_output: str = ""                                  # the end of what the last end check printed (code mode)
 
     @property
     def ok(self) -> bool:
@@ -672,7 +673,7 @@ class Agent:
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
         self.transcript.end(status, answer, {**{k: v for k, v in asdict(self.usage).items() if k != "extra"}, "tokens": self.usage.tokens})
         return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed), self.result_changes,
-                      self.result_repositories, ignored)
+                      self.result_repositories, ignored, str(self.ctx.options.get("check_output", "")))
 
     def _add(self, m: Message) -> None:
         self.messages.append(m)

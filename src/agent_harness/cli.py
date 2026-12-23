@@ -151,6 +151,10 @@ def report(result: Result, config: Config) -> None:
             print(f"  Test files changed by the agent: {', '.join(tests)}. Read these first: the check can pass because a test changed.", file=err)
         if not config.check:
             print("  No check command was given (--check), so nothing verified this run.", file=err)
+        elif result.ok:
+            print(f"  The check `{config.check}` ended with exit code 0. Its last lines:", file=err)
+            for line in [x.strip() for x in visible(result.check_output).split("\n") if x.strip()][-3:] or ["(no output)"]:
+                print(f"    {line[:160]}", file=err)
     for problem in result.problems:
         print(f"  - {problem}", file=err)
 

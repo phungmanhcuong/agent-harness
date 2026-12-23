@@ -110,11 +110,14 @@ For a person, not a log:
 ✅ Done in 42 s · 7 model calls · about $0.04
   Changed: shop/cart.py (+1 −1)
   Undo all changes of this run: harness undo .harness/runs/20261205-201502-code
+  The check `pytest -q` ended with exit code 0. Its last lines:
+    3 passed in 0.02s
   📚 Learned lesson L3: Money amounts are whole cents (int). It needs your approval before it is used: harness lessons approve L3
 ```
 
-It also says when no check command was given (so nothing was verified), when tests were changed, and what undo does
-not cover.
+The lines of the check are there because an exit code can hide something: a check that ran no test at all, or
+`pytest | tail`, which ends with the code of `tail`. The summary also says when no check command was given (so nothing
+was verified), when tests were changed, and what undo does not cover.
 
 ## 7. The web page (option)
 

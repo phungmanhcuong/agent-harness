@@ -78,3 +78,12 @@ def test_status_line_shows_time_cost_and_changed_tests(ws: Path, tmp_path: Path,
     err = capsys.readouterr().err
     status = next(line for line in err.splitlines() if line.startswith("[done]"))
     assert " s, " in status and "Test files changed by the agent: tests/test_app.py" in err
+
+
+def test_the_end_shows_the_last_lines_of_the_check(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The exit code can hide that no test ran, or that tests failed: `pytest | tail` ends with the code of tail."""
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps(["Done."]))
+    check = "printf 'F\\nRan 1 test in 0.001s\\n\\nFAILED (failures=1)\\n' | tail -3"
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", check]) == 0
+    assert "Ran 1 test in 0.001s\n    FAILED (failures=1)\n" in capsys.readouterr().err

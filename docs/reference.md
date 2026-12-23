@@ -46,7 +46,7 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--check CMD` | none | A command the harness runs when the model says it is done, in the same sandbox. The run is done only if it exits with 0. Without it nothing is checked, and the status line says so. |
+| `--check CMD` | none | A command the harness runs when the model says it is done, in the same sandbox. The run is done only if it exits with 0; the end of the run shows its last lines, because `pytest \| tail`, say, exits with the code of `tail`. Without it nothing is checked, and the end of the run says so. |
 | `--net` | off | Let shell commands use the network. |
 | `--unsafe-shell` | off | Run shell commands without a sandbox. |
 | `--yes` | off | Do not ask before edits, new files and commands. Without it, code mode asks whenever it runs in a terminal (someone can answer); when it does not (a script, CI), it never asks. |
