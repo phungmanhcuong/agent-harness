@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 from agent_harness import Agent, Config, FakeModel, call, calls
+from agent_harness.cli import main, report
 from agent_harness.loop import CHECK_FAILED, DONE
 from agent_harness.modes import references, urls
 from agent_harness.tools.shell import sandbox_kind
@@ -99,6 +101,22 @@ def test_a_source_in_the_printed_answer_must_have_been_fetched_too(ws: Path, sit
     assert r.status == DONE and r.answer.endswith("I could not open `https://made-up.example/x`.")
     feedback = model.calls[3][1][-1].text
     assert "In your answer but never fetched in this run: https://made-up.example/x" in feedback and "/paper" not in feedback
+
+
+def test_the_end_of_a_research_run_says_what_was_checked(ws: Path, site: str, capsys: pytest.CaptureFixture[str]) -> None:
+    conftest.PAGES["/paper"] = (200, "text/html", "<p>The measured limit is 42 requests per second.</p>", {})
+    a, _ = research(ws, [calls(call("web_fetch", url=site + "/paper")),
+                         calls(call("write", path="out/report.md", content=f"> \"The measured limit is 42 requests per second.\" ({site}/paper)\n")), "The limit is 42."])
+    report(a.run("What is the limit?"), a.config)
+    assert f"Report: {ws.resolve() / 'out' / 'report.md'} (the check was on this file; of the answer above only the URLs were checked)" in capsys.readouterr().err
+
+
+def test_a_research_run_says_where_its_report_is(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_harness.loop.time.strftime", lambda form: "now")
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps([{"tool_calls": [{"name": "write", "args": {"path": "reports/now-research/report.md", "content": "I think it is 42."}}]}, *["Done."] * 4]))
+    assert main(["research", "q", "--dir", str(ws), "--model", f"fake:{script}"]) == 1
+    assert f"Report: {ws.resolve() / 'reports' / 'now-research' / 'report.md'} (it has not passed the check)" in capsys.readouterr().err
 
 
 def test_research_without_a_report_or_without_sources_fails(ws: Path) -> None:

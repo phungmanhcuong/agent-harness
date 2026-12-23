@@ -18,7 +18,7 @@ from .lessons import USABLE_WITHOUT_APPROVAL, problem_of, store_for
 from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
-from .modes import MODES, warnings
+from .modes import MODES, REPORT_NAME, warnings
 from .transcript import Listener
 from .ui.input import TerminalInput, start_reader, visible
 from .ui.terminal import TerminalView, follow
@@ -152,6 +152,10 @@ def report(result: Result, config: Config) -> None:
             print(f"  The check `{config.check}` ended with exit code 0. Its last lines:", file=err)
             for line in [x.strip() for x in visible(result.check_output).split("\n") if x.strip()][-3:] or ["(no output)"]:
                 print(f"    {line[:160]}", file=err)
+    file = Path(config.report_dir) / REPORT_NAME
+    if config.mode == "research" and file.is_file():
+        print(f"  Report: {file} (" + ("the check was on this file; of the answer above only the URLs were checked)" if result.ok
+                                       else "it has not passed the check)"), file=err)
     for problem in result.problems:
         print(f"  - {problem}", file=err)
 
@@ -339,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, ModelError, OSError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 2
-    report(result, config)
+    report(result, agent.config)   # the agent's own settings: it has filled in the report folder
     return 0 if result.ok else 1
 
 
