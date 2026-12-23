@@ -60,10 +60,10 @@ class Mode:
     end_check: Callable[[Context, str], list[str]]
 
 
-_SEG = r"(?:[\w.@+-]|\[[\w.@+-]*\]|\([\w.@+-]*\))+"   # one part of a path; [id] and (group) as some frameworks name folders
+_SEG = r"(?:[\w.@+-]|\[{1,2}[\w.@+-]*\]{1,2}|\([\w.@+-]*\))+"   # one part of a path; [id], [[...id]] and (group) as some frameworks name folders
 _DASH = "[-\u2010-\u2015]"   # also the typographic dashes that models write in a range
 _REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG})(?::|#L)(\d+)(?:{_DASH}L?(\d+))?")
-_MORE = re.compile(rf", ?(\d+)(?:{_DASH}(\d+))?(?!\.?\d| *{_DASH}* *[\w%])")   # a.py:4, 9 (but not: a.py:4, 9 items)
+_MORE = re.compile(rf"((?:, ?\d+(?:{_DASH}\d+)?)+)(?!\d|,? ?\d|[.:/]\d|[:$€]| *{_DASH}* *[\w%×]| +[*`\"'(/])")   # a.py:4, 9 (but not: a.py:4, 9 items)
 _PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
 _URL = re.compile(r"https?://[!#-&(-;=?-Z_a-z~]+", re.IGNORECASE)   # printable ASCII that can be in a URL; typographic punctuation ends it
 
@@ -82,17 +82,28 @@ def _file_like(path: str) -> bool:
     return "." in name and name.rsplit(".", 1)[-1].lower() in _TEXT_ENDS
 
 
-def _refs(text: str, exists: Callable[[str], bool] | None = None) -> list[tuple[str, int, int]]:
+def _whole_name(text: str, start: int, end: int, is_file: Callable[[str], bool]) -> str:
+    """The path of a reference, found at text[start:end]. A name can hold characters that also end a word ("my notes.md",
+    "users.$id.tsx"): if this part is no file, words before it on the line are added until the name is one."""
+    if not is_file(text[start:end]):
+        for at in range(start - 1, max(text.rfind("\n", 0, start), start - 120), -1):
+            if (at == 0 or text[at - 1] in " \n([\"'`*") and is_file(text[at:end]):
+                return text[at:end]
+    return text[start:end]
+
+
+def _refs(text: str, exists: Callable[[str], bool] | None = None, is_file: Callable[[str], bool] | None = None) -> list[tuple[str, int, int]]:
     """(path, first line, last line) for every path:line, path:line-line, path#Lline and further line after a comma. A
     token that does not look like a file name still counts when such a file exists (docs/guide:3)."""
     out = []
+    text = re.sub(r"https?://\S+#L\d\S*", " ", text)   # a line of a file on another site
     for m in _REF.finditer(text):
         if _file_like(m.group(1)) or (exists is not None and exists(m.group(1))):
             lines, at = [(m.group(2), m.group(3))], m.end()
-            while more := _MORE.match(text, at):
-                lines.append((more.group(1), more.group(2)))
-                at = more.end()
-            out += [(m.group(1), int(first), int(last or first)) for first, last in lines]
+            if more := _MORE.match(text, at):
+                lines += re.findall(rf"(\d+)(?:{_DASH}(\d+))?", more.group(1))
+            path = _whole_name(text, m.start(1), m.end(1), is_file) if is_file else m.group(1)
+            out += [(path, int(first), int(last or first)) for first, last in lines]
     return out
 
 
@@ -139,7 +150,7 @@ def _explore_check(ctx: Context, answer: str) -> list[str]:
         parts = [x for x in path.split("/") if x not in ("", ".")]
         return exists(path) or ".." in parts or (len(parts) > 1 and not path.startswith("/") and folder(parts[0]))
 
-    refs = _refs(without_code_blocks(answer), known)   # a path inside a code block is output, not a reference
+    refs = _refs(without_code_blocks(answer), known, lambda path: (ctx.workspace.root / path).is_file() and exists(path))   # a path inside a code block is output, not a reference
     if not refs:
         return ["The answer has no path:line reference. Support each statement with one (for example src/app.py:42)."]
     problems = []

@@ -37,6 +37,23 @@ def test_right_lines_and_numbers_that_are_not_lines_pass(ws: Path, text: str) ->
     assert Agent(FakeModel([text]), ws, Config(check_rounds=0)).run("Where?").status == DONE
 
 
+@pytest.mark.parametrize("name", ["my notes.md", "docs/Design (draft) v2.md", "app/routes/users.$id.tsx", "app/[[...slug]]/page.tsx", "docs/r&d.md", "a,b.py", "it's.py",
+                                  "src/~tmp.py", "C# notes/a.md"])
+def test_a_right_reference_to_a_file_with_an_unusual_name_passes(ws: Path, name: str) -> None:
+    (ws / name).parent.mkdir(parents=True, exist_ok=True)
+    (ws / name).write_text("one\ntwo\n")
+    for answer in (f"See {name}:2.", f"It is in `{name}:1-2`, not elsewhere.", f"- **{name}:2** says so"):
+        r = Agent(FakeModel([answer]), ws, Config(check_rounds=0)).run("Where?")
+        assert r.status == DONE, (answer, r.problems)
+    r = Agent(FakeModel([f"See {name}:3."]), ws, Config(check_rounds=0)).run("Where?")
+    assert r.problems == [f"{name}:3: the file has 2 lines"]
+
+
+def test_a_reference_to_a_missing_file_is_named_as_the_model_wrote_it(ws: Path) -> None:
+    r = Agent(FakeModel(["See the other notes.md:2 and src/app.py:4."]), ws, Config(check_rounds=0)).run("Where?")
+    assert r.status == CHECK_FAILED and r.problems == ["notes.md:2: no such file (give the path relative to the workspace)"]
+
+
 def research(ws: Path, steps: list) -> tuple[Agent, FakeModel]:
     model = FakeModel(steps)
     return Agent(model, ws, Config(mode="research", report_dir=str(ws / "out"), options=dict(OPTS))), model
