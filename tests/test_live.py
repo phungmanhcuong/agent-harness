@@ -66,7 +66,7 @@ def test_the_terminal_shows_thinking_tools_results_and_the_check(ws: Path) -> No
     lines = text.splitlines()
     assert "💭 I look for the definition." in lines
     assert any(line.startswith("▶ search ") and "def parse_config" in line for line in lines)
-    assert "  ✓ 1 match (0.0 s)" in lines
+    assert any(line.startswith("  ✓ 1 match (") for line in lines)
     assert any(line.startswith("✗ The harness's check failed") for line in lines) and any("src/app.py:99" in line for line in lines)
     assert "Task: Where is parse_config?" in lines[0]
     assert "\x1b[" not in text   # no colour codes when colour is off

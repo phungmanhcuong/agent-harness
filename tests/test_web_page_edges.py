@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import select
 import socket
 import threading
 import time
@@ -73,18 +74,13 @@ def test_a_closed_page_frees_its_place_without_waiting_for_an_event(live: WebPag
 
 def test_only_so_many_connections_are_served_at_once(live: WebPage) -> None:
     socks = [socket.create_connection(("127.0.0.1", live.port), timeout=2) for _ in range(MAX_CONNECTIONS + 8)]
-    time.sleep(0.5)
-    closed = 0
+    ended = time.monotonic() + 20                      # a busy machine needs a moment to get to the last ones
+    closed: list[socket.socket] = []
+    while len(closed) < 8 and time.monotonic() < ended:
+        closed += [s for s in select.select([s for s in socks if s not in closed], [], [], 0.2)[0]]   # nothing is sent: readable means closed
     for s in socks:
-        s.settimeout(0.1)
-        try:
-            closed += s.recv(1) == b""
-        except TimeoutError:
-            pass
-        except OSError:
-            closed += 1
         s.close()
-    assert closed >= 8
+    assert len(closed) == 8
     status, _, _ = _get(live, "/")                     # once they are gone, the page works again
     assert status == 200
 

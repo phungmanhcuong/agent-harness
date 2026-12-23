@@ -60,6 +60,7 @@ def test_files_shown_in_the_documents_equal_the_real_files() -> None:
 
 def mask(text: str) -> str:
     text = re.sub(r"\[(\w+)\] \d+ s,", r"[\1] N s,", text)
+    text = re.sub(r"\(\d+\.\d s\)", "(N s)", text)   # how long a step takes depends on the machine
     return re.sub(r"Run folder: .*$", "Run folder: <run folder>", text, flags=re.M)
 
 

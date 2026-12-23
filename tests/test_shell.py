@@ -9,6 +9,8 @@ from agent_harness.tools import Context, ToolError
 from agent_harness.tools.shell import SHELL_TOOL, clean_env, run_command, sandbox_command, sandbox_kind
 from agent_harness.workspace import Workspace
 
+from . import conftest
+
 sandboxed = pytest.mark.skipif(not sandbox_kind(), reason="no sandbox-exec or bwrap on this system")
 
 
@@ -116,9 +118,11 @@ def test_login_files_of_common_tools_are_not_readable(ctx: Context, ws: Path, mo
 
 @sandboxed
 def test_no_network_by_default(ctx: Context, site: str) -> None:
-    probe = f"python3 -c \"import urllib.request as u; print(u.urlopen('{site}/x', timeout=5).status)\""
-    code, out = run_command(ctx, probe)
-    assert code != 0 and "200" not in out
+    conftest.PAGES["/x"] = (200, "text/plain", "ok", {})
+    probe = f"python3 -c \"import urllib.request as u; u.urlopen('{site}/x', timeout=5)\""
+    assert run_command(ctx, probe)[0] != 0
+    ctx.options["net"] = True   # the same command works with the network on, so the line above says something
+    assert run_command(ctx, probe)[0] == 0
 
 
 @sandboxed

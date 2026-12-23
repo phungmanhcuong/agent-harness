@@ -506,17 +506,17 @@ def test_a_run_whose_last_result_is_a_stop_drops_out_of_the_counts(ws: Path) -> 
     assert x is not None and (x["shown"], x["failed"]) == (0, 0)
 
 
-def _add_ten(job: tuple[str, int]) -> None:
-    root, first = job
-    store = store_for(root)
+def _add_ten(job: tuple[str, Path, int]) -> None:
+    root, base, first = job
+    store = store_for(root, base)   # not from HARNESS_HOME: since Python 3.14 a worker can have the environment of an earlier test
     for i in range(first, first + 10):
         store.add({"mode": "code", "text": f"T{i}", "kind": "person", "trust": "person", "evidence": {}})
 
 
-def test_lessons_added_by_runs_at_the_same_time_are_all_kept(ws: Path) -> None:
+def test_lessons_added_by_runs_at_the_same_time_are_all_kept(ws: Path, home: Path) -> None:
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor(4) as pool:   # four runs writing the same store at once
-        list(pool.map(_add_ten, [(str(ws), k * 10) for k in range(4)]))
+        list(pool.map(_add_ten, [(str(ws), home, k * 10) for k in range(4)]))
     rows = store_for(ws).all()
     assert len(rows) == 40 and len({x["id"] for x in rows}) == 40
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pty
@@ -76,7 +77,10 @@ class Session:
         except AssertionError:
             pass
         try:
-            return self.proc.wait(timeout)
+            code = self.proc.wait(timeout)
+            with contextlib.suppress(AssertionError):
+                self.read_until("[done]", 1)   # what a busy machine wrote after the time above
+            return code
         finally:
             self.close()
 
