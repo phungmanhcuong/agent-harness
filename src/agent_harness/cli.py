@@ -94,7 +94,7 @@ def parser() -> argparse.ArgumentParser:
             m.add_argument("--read-workspace", action="store_true",
                            help="let the agent read the files in --dir (off by default: web pages are untrusted, and what it can read it can leak)")
         if mode == "code":
-            m.add_argument("--check", default="", help="a command that must exit with 0 before the run counts as done, e.g. 'pytest -q'")
+            m.add_argument("--check", default="", type=str.strip, help="a command that must exit with 0 before the run counts as done, e.g. 'pytest -q'")
             m.add_argument("--net", action="store_true", help="allow the shell to use the network")
             m.add_argument("--unsafe-shell", action="store_true", help="run shell commands without a sandbox")
             m.add_argument("--yes", action="store_true", help="do not ask before edits and commands (the default when not run from a terminal)")

@@ -96,3 +96,10 @@ def test_a_change_to_what_the_check_runs_is_named(ws: Path, tmp_path: Path, caps
     script.write_text(json.dumps([{"tool_calls": [{"name": "write", "args": {"path": p, "content": "exit 0\n"}} for p in (name, "src/other.py")]}, "Done."]))
     assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", check]) == 0
     assert f"Files that decide what the check does were changed: {name}." in capsys.readouterr().err
+
+
+def test_a_blank_check_is_no_check(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps(["Done."]))
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", " "]) == 0   # --check "$TESTS " with TESTS not set
+    assert "nothing verified this run" in capsys.readouterr().err
