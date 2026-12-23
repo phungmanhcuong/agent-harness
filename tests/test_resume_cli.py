@@ -176,3 +176,10 @@ def test_a_run_that_is_not_done_names_the_command_to_go_on(ws: Path, tmp_path: P
     command = capsys.readouterr().err.splitlines()[-1].split("To go on: harness ")[1]
     script(tmp_path, [ANSWER])
     assert main(command.split()) == 0 and "To go on" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["resume", "undo", "watch", "web", "say"])
+def test_a_wrong_run_folder_is_named_in_plain_words(tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str) -> None:
+    assert main([command, str(tmp_path / "typo")]) == 2
+    err = capsys.readouterr().err
+    assert "no run record in" in err and "PROJECT/.harness/runs/NAME" in err and "Errno" not in err

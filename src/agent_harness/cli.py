@@ -286,10 +286,10 @@ def _main(argv: list[str] | None) -> int:
     if isinstance(sys.stdout, io.TextIOWrapper):   # half an emoji, or an arrow in a pipe on Windows, is written as \u2192:
         sys.stdout.reconfigure(errors="backslashreplace")   # it must not end the command when the whole run is done
     a = parser().parse_args(argv)
+    if hasattr(a, "run_dir") and not (Path(a.run_dir) / "transcript.jsonl").exists():
+        print(f"harness: no run record in {a.run_dir} (a run folder is PROJECT/.harness/runs/NAME, as the end of each run names it)", file=sys.stderr)
+        return 2
     if a.command == "say":
-        if not (Path(a.run_dir) / "transcript.jsonl").exists():
-            print(f"harness: no run record in {a.run_dir}", file=sys.stderr)
-            return 2
         if not a.text.strip() and not a.stop:
             print("harness: give a message, or --stop", file=sys.stderr)
             return 2
@@ -309,9 +309,6 @@ def _main(argv: list[str] | None) -> int:
     if a.command == "lessons":
         return lessons_command(a.action, a.lesson, Path(a.dir))
     if a.command == "web":
-        if not (Path(a.run_dir) / "transcript.jsonl").exists():
-            print(f"harness: no run record in {a.run_dir}", file=sys.stderr)
-            return 2
         page = WebPage(Path(a.run_dir))
         page.start()
         print(f"Open this address in your browser (it works only on this computer): {page.address}", flush=True)
@@ -333,9 +330,6 @@ def _main(argv: list[str] | None) -> int:
         return 0
     if a.command == "watch":
         run_dir = Path(a.run_dir)
-        if not (run_dir / "transcript.jsonl").exists():
-            print(f"harness: no run record in {run_dir}", file=sys.stderr)
-            return 2
         try:
             follow(run_dir, TerminalView(sys.stdout, level="verbose" if a.verbose else "normal"))
         except KeyboardInterrupt:
