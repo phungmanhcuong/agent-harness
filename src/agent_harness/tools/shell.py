@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..workspace import outside_program
 from . import SHELL, Context, Tool, ToolError, params
 
 DEFAULT_TIMEOUT = 120
@@ -79,6 +80,16 @@ def sandbox_kind() -> str:
     except (OSError, subprocess.TimeoutExpired):
         ok = False
     return name if ok else ""
+
+
+def sandbox_program(root: Path) -> str | None:
+    """The full path of the sandbox program. ToolError when the first one on the PATH is in the project."""
+    name = sandbox_trial(sys.platform)[0]
+    program = outside_program(name, root)
+    if program != shutil.which(name):
+        raise ToolError(f"the {name} found first on the PATH is inside the project, where the agent can write, so the shell tool "
+                        "is off. Take that folder off the PATH.")
+    return program
 
 
 def _git_dirs(root: Path, limit: int = 200) -> list[Path]:
@@ -208,7 +219,9 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
         if ctx.options.get("unsafe_shell"):
             argv = ["/bin/sh", "-c", command]
         else:
+            program = sandbox_program(ws.root)   # nothing starts one in the project, not even the trial run
             argv = sandbox_command(command, ws.root, ws.write_roots, Path(os.path.realpath(tmp)), bool(ctx.options.get("net")), ws.run_dir)
+            argv[0] = program or argv[0]
         env = clean_env(dict(os.environ))
         env.update({"TMPDIR": str(tmp), "HARNESS": "1"})
         # Output goes to a file, not a pipe: a child that outlives the command cannot hold the tool by

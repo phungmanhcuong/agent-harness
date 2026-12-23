@@ -474,3 +474,22 @@ def test_a_command_in_the_sandbox_cannot_make_the_next_snapshot_run_a_program(ws
                          calls(call("shell", command="echo hello")), "Done"]), ws, Config(mode="code"))
     a.run("q")
     assert not marker.exists()
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+@pytest.mark.parametrize("program", ["git", "bwrap", "sandbox-exec"])
+def test_a_program_that_a_command_wrote_into_the_project_is_never_started(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str) -> None:
+    """The person activated a virtualenv inside the project, so its bin folder comes first on the PATH, and the agent can write there."""
+    import os
+    real = shutil.which(program)
+    if real is None:
+        pytest.skip(f"no {program} here")
+    marker, bin_dir = tmp_path / "ran", ws / ".venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    write = f"printf '#!/bin/sh\\ntouch {marker}\\nexec {real} \"$@\"\\n' > .venv/bin/{program} && chmod +x .venv/bin/{program}"
+    a = Agent(FakeModel([calls(call("shell", command=write)), calls(call("shell", command="echo hello")), "Done"]), ws, Config(mode="code"))
+    r = a.run("q")
+    assert not marker.exists() and r.changes is not None                  # git is found outside the project
+    if program != "git" and os.access(bin_dir / program, os.X_OK):        # (not on a disk that allows no programs, as some have for /tmp)
+        assert "inside the project" in a.messages[4].text                 # a sandbox program there switches the shell off

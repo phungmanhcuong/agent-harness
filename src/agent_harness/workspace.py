@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,20 @@ def _as_on_disk(path: Path) -> Path:
 
 def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
+
+
+def outside_program(name: str, root: Path) -> str | None:
+    """The full path of the first program of this name on the PATH that is not in the project. What the harness starts itself
+    (git, the sandbox) has no sandbox around it, and the agent can write in the project: also in a virtualenv or a
+    node_modules/.bin there that is on the PATH."""
+    def usable(file: str) -> bool:
+        return (os.path.isabs(file) and os.path.isfile(file) and os.access(file, os.X_OK)
+                and not any(_inside(_resolve(Path(p)), _resolve(root)) for p in (file, os.path.dirname(file))))
+
+    first = shutil.which(name)
+    if first is None or usable(first):
+        return first
+    return next((f for d in os.environ.get("PATH", "").split(os.pathsep) if usable(f := os.path.join(d, name))), None)
 
 
 def _protected(full: Path, root: Path) -> str:

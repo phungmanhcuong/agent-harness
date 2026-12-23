@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .lessons import home, inside
+from .workspace import outside_program
 
 TIMEOUT = 60
 EXCLUDE = (".harness/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/")
@@ -70,8 +71,9 @@ class Checkpoints:
         self.seed = store / "last.index"     # the index of the last snapshot of any run: git need not read every file again
         self.index = Path(run_dir) / index_name
         self.exclude = Path(run_dir) / f"{index_name}.exclude"   # folders left out for this run (empty repositories)
-        self.ok = shutil.which("git") is not None
-        self.reason = "" if self.ok else "git is not installed"
+        self.git = outside_program("git", self.root) or ""
+        self.ok = bool(self.git)
+        self.reason = "" if self.ok else "git is not installed (one inside the project is not used)"
         if self.ok and inside(store, self.root):   # the agent can change files in the project: it could change its snapshots
             self.ok, self.reason = False, f"the snapshot store would be inside the project ({store})"
         self.start: str | None = None
@@ -94,7 +96,7 @@ class Checkpoints:
         # The person's own ignore file is never read; this run's list of left-out folders is.
         excludes = str(self.exclude) if self.exclude.exists() else os.devnull
         try:
-            out = subprocess.run(["git", *SAFE, "-c", f"core.excludesFile={excludes}", *args], cwd=self.root, env=env, input=data,
+            out = subprocess.run([self.git, *SAFE, "-c", f"core.excludesFile={excludes}", *args], cwd=self.root, env=env, input=data,
                                  capture_output=True, timeout=TIMEOUT, check=False)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise CheckpointError(f"git {args[0]}: {e}") from e
