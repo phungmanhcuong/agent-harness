@@ -143,6 +143,16 @@ def test_long_page_is_read_in_parts(ro: Context, site: str) -> None:
     assert "b" * 5_000 in FETCH_TOOL.run(ro, {"url": site + "/long", "start": 16_000})
 
 
+def test_the_parts_of_a_page_come_from_one_download(ro: Context, site: str) -> None:
+    conftest.PAGES["/long"] = (200, "text/plain", "a" * 16_000 + " the rest", {})
+    ro.options["allow_private_urls"] = True
+    FETCH_TOOL.run(ro, {"url": site + "/long"})
+    conftest.PAGES["/long"] = (200, "text/plain", "A new version.", {})
+    assert " the rest" in FETCH_TOOL.run(ro, {"url": site + "/long", "start": 16_000})
+    assert " the rest" in FETCH_TOOL.run(ro, {"url": site + "/long", "find": "rest"})
+    assert "A new version." in FETCH_TOOL.run(ro, {"url": site + "/long"})   # from the beginning again: downloaded again
+
+
 def test_find_returns_the_parts_around_a_phrase(ro: Context, site: str) -> None:
     page = "x" * 50_000 + " The 418 status code is reserved. " + "y" * 50_000 + " See 418 (Unused) again. " + "z" * 9_000
     conftest.PAGES["/rfc"] = (200, "text/plain", page, {})

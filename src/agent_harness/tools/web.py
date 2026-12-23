@@ -401,24 +401,30 @@ def _around(url: str, title: str, text: str, find: str, start: int, note: str) -
     return fence(url, title, f"Parts of the page around '{find}' (the page has {len(text)} characters):\n", "\n[...]\n".join(parts)[:MAX_CHARS], more)
 
 
-def _fetch(ctx: Context, a: dict[str, Any]) -> str:
-    private = bool(ctx.options.get("allow_private_urls"))
-    final, kind, body, cut = get(a["url"], private)
+def _download(ctx: Context, url: str) -> tuple[str, str, str, str]:
+    """(final URL, title, text, note about a cut) of a page. The run remembers it, for its further parts and its quotes."""
+    final, kind, body, cut = get(url, bool(ctx.options.get("allow_private_urls")))
     if kind == "text/html" or (kind not in ("text/plain", "application/json") and "<html" in body[:2000].lower()):
         title, text = page_text(body)
     elif kind.startswith("text/") or kind in ("application/json", "application/xml"):
         title, text = "", body
     else:
         raise ToolError(f"{_short(final)} is {_short(kind, 60)}, not text; it cannot be read by this tool")
-    start = max(0, int(a.get("start", 0)))
     note = f"\n[only the first {MAX_BYTES // 1_000_000} MB of this page were read; what comes after them is not known]" if cut else ""
-    out = (_around(final, title, text, a["find"], start, note) if "find" in a else _frame(final, title, text, start)) + note
     # Both spellings count as fetched: the one asked for and the one the redirects ended at.
-    for u in {norm_url(a["url"]), norm_url(final)}:
+    for u in {norm_url(url), norm_url(final)}:
         ctx.fetched.add(u)
         ctx.pages[u] = text
+        ctx.downloads[u] = (final, title, text, note)
         store_page(ctx.workspace.run_dir, u, text)
-    return out
+    return final, title, text, note
+
+
+def _fetch(ctx: Context, a: dict[str, Any]) -> str:
+    start = max(0, int(a.get("start", 0)))
+    known = ctx.downloads.get(norm_url(a["url"])) if start or "find" in a else None   # a further part: from the same download
+    final, title, text, note = known or _download(ctx, a["url"])
+    return (_around(final, title, text, a["find"], start, note) if "find" in a else _frame(final, title, text, start)) + note
 
 
 class _Results(HTMLParser):

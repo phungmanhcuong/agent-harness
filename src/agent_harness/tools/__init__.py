@@ -81,6 +81,8 @@ class Context:
     fetched: set[str] = field(default_factory=set)
     # normalised URL -> the page's text, for the quote check.
     pages: dict[str, str] = field(default_factory=dict)
+    # normalised URL -> (URL, title, text, note) of its last download: the parts of a page come from one download.
+    downloads: dict[str, tuple[str, str, str, str]] = field(default_factory=dict)
     # files written by edit or write, as shown to the model.
     changed: set[str] = field(default_factory=set)
     # set by a person (Ctrl-C): a running command stops at once
