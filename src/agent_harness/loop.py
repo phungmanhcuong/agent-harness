@@ -906,8 +906,8 @@ class Agent:
         if not check or self.parent is not None:
             return
         for tc, m in zip(calls, results, strict=True):
-            if not m.is_error or tc.id not in self._executed:
-                continue   # a call that never ran (refused, held, bad arguments) says nothing about the check
+            if not m.is_error or tc.id not in self._executed or m.text.startswith("ERROR: the person cancelled this command"):
+                continue   # a call that never ran (refused, held, bad arguments) or was stopped says nothing about the check
             command = str(tc.args.get("command", "")).strip()
             rest = command[len(check):]
             # The check command itself, maybe with more arguments, but nothing chained after it ("pytest && mypy" is not it).

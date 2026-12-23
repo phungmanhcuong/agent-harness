@@ -717,6 +717,24 @@ def test_a_refused_check_command_is_not_a_failed_check(ws: Path) -> None:
     assert not any(e.get("name") == "self_check_failed" for e in events)
 
 
+@pytest.mark.parametrize("how", ["tool", "shell"])
+def test_a_check_stopped_by_the_person_is_not_a_failed_check(ws: Path, how: str) -> None:
+    import threading as th
+    box: list[Agent] = []
+
+    def ctrl_c() -> None:
+        box[0].stop()
+        box[0].ctx.cancel.set()
+
+    events: list[dict[str, Any]] = []
+    a = Agent(Model([calls(call("check")) if how == "tool" else calls(call("shell", command="sleep 20"))]), ws, Config(mode="code", check="sleep 20", unsafe_shell=True),
+              listeners=[lambda lb, row: events.append(row), lambda lb, row: th.Timer(0.5, ctrl_c).start() if row.get("name") == "tool_start" else None])
+    box.append(a)
+    a.run("q")
+    assert next(m.text for m in a.messages if m.role == "tool").startswith("ERROR: the person cancelled this command")
+    assert not any(e.get("name") == "self_check_failed" for e in events)
+
+
 @pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
 def test_a_check_that_fails_once_by_chance_teaches_nothing(ws: Path) -> None:
     (ws / "src" / "money.py").write_text("x = 1\n")

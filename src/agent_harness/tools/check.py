@@ -25,6 +25,8 @@ def _check(ctx: Context, a: dict[str, Any]) -> str:
     tail = fenced("command output", out[-TAIL:].strip("\n") or "(no output)")
     if code == 0:
         return f"The check passed (exit code 0).\n{tail}"
+    if code is None and out.endswith("[cancelled by the person]"):
+        raise ToolError(f"the person cancelled this command\n{tail}")
     what = f"timed out after {limit} s" if code is None else f"failed (exit code {code})"
     raise ToolError(f"The check {what}. Its output (last part):\n{tail}")
 
