@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -141,3 +142,19 @@ def test_a_missing_client_is_named_before_the_run_starts(ws: Path, monkeypatch: 
     assert main(["explore", "q", "--dir", str(ws)]) == 2
     err = capsys.readouterr().err
     assert "uv sync --extra claude" in err and len(err.splitlines()) == 1 and not (ws / ".harness").exists()
+
+
+def harness(*args: str) -> list[str]:
+    return [sys.executable, "-m", "agent_harness.cli", *args]
+
+
+def test_a_reader_that_goes_away_gives_no_traceback(ws: Path, tmp_path: Path) -> None:
+    run = harness("explore", "q", "--dir", str(ws), "--model", script(tmp_path, [ANSWER]))
+    subprocess.run(run, stdin=subprocess.DEVNULL, capture_output=True, check=True)
+    for args, summary in ((run, "Run folder:"), (harness("watch", str(next((ws / ".harness" / "runs").iterdir()))), "")):
+        p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert p.stdout is not None and p.stderr is not None
+        p.stdout.close()   # as `| head` does when it has seen enough
+        err = p.stderr.read()
+        p.stderr.close()
+        assert p.wait(20) == 0 and "Error" not in err and summary in err

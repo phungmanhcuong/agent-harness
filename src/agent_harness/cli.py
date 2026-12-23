@@ -126,13 +126,21 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-STEERS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")   # control and direction characters
+def no_reader() -> None:
+    """Whoever read our output has gone (`| head`). That is no error, but without this Python prints one when it ends."""
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+STEERS = re.compile("\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")   # control and direction characters
 
 
 def report(result: Result, config: Config) -> None:
     # On a terminal the model's text must not move the cursor or turn words around. A file or a pipe gets the exact text.
-    answer = STEERS.sub(lambda m: visible(m[0]), result.answer) if sys.stdout.isatty() else result.answer
-    print(answer, flush=True)   # before the lines on standard error, so they arrive in this order
+    answer = STEERS.sub(lambda m: visible(m[0]), result.answer) if sys.stdout and sys.stdout.isatty() else result.answer
+    try:
+        print(answer, flush=True)   # before the lines on standard error, so they arrive in this order
+    except BrokenPipeError:
+        no_reader()                 # the summary below still comes
     u = result.usage
 
     def say(text: str) -> None:   # a file name or the output of the check can hold such characters too
@@ -143,7 +151,7 @@ def report(result: Result, config: Config) -> None:
         f"{u.compactions} compactions. Run folder: {result.run_dir}")
     if config.mode == "code":
         if result.changes is not None:
-            say(f"  Changed: {describe(result.changes)}")
+            say(f"  Changed: {describe(result.changes[:20])}{f' and {len(result.changes) - 20} more' if len(result.changes) > 20 else ''}")
             paths = [c["path"] for c in result.changes]
             if result.repositories:
                 say(f"  Not tracked: {', '.join(result.repositories)} (a separate repository inside the project)")
@@ -175,7 +183,7 @@ def report(result: Result, config: Config) -> None:
 
 
 @contextlib.contextmanager
-def talking(agent: Agent, view: TerminalView, someone_there: bool, can_continue: bool) -> Iterator[None]:
+def talking(agent: Agent, view: TerminalView, someone_there: bool, can_continue: bool, same: str = "") -> Iterator[None]:
     """While the agent works: lines typed in the terminal go to its inbox, and Ctrl-C pauses (once), stops (twice)
     or quits at once (three times)."""
     inbox = agent.inbox
@@ -310,7 +318,10 @@ def main(argv: list[str] | None = None) -> int:
             follow(run_dir, TerminalView(sys.stdout, level="verbose" if a.verbose else "normal"))
         except KeyboardInterrupt:
             return 130
+        except BrokenPipeError:
+            no_reader()
         return 0
+    same = ("" if a.model == "claude" else f" --model {a.model}") + (" --allow-api-key" if a.allow_api_key else "")   # the record keeps neither
     level = "quiet" if a.quiet else "verbose" if a.verbose else "normal"
     # The steps go to standard error, so standard output holds only the answer (for scripts and pipes).
     view = TerminalView(sys.stderr, level=level, show_end=False)
@@ -362,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
             live.start()
             print(f"Watch and guide this run in your browser (on this computer only): {live.address}", file=sys.stderr, flush=True)
         try:
-            with talking(agent, view, at_terminal, someone_there):
+            with talking(agent, view, at_terminal, someone_there, same):
                 result = go()
         finally:
             if live is not None:
