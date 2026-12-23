@@ -33,6 +33,14 @@ def test_cells_of_a_table_and_blocks_next_to_each_other_stay_apart(html: str, te
     assert fold("on one core 12 5") == fold("| on one core | 12 | 5")   # a quote may leave the bars out
 
 
+@pytest.mark.parametrize("html, text", [
+    ("<p>10<sup>6</sup> users at 10<sup>-3</sup> s</p>", "10^6 users at 10^-3 s"),
+    ('<p>500<sup id="r1"><a href="#n1">1</a></sup> houses in the 21<sup>st</sup> century</p>', "500^1 houses in the 21st century"),
+])
+def test_an_exponent_or_a_footnote_mark_does_not_become_part_of_the_number(html: str, text: str) -> None:
+    assert page_text(html)[1] == text
+
+
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://e.org/x", "http://user:pw@e.org/", "http:///nohost", "gopher://x"])
 def test_only_plain_http_urls(url: str) -> None:
     with pytest.raises(ToolError):

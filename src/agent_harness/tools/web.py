@@ -172,6 +172,7 @@ class _Text(HTMLParser):
         self.title = ""
         self._in_title = False
         self._href = ""
+        self._raised = False   # inside <sup>, before its text
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in SKIP_TAGS:
@@ -184,6 +185,8 @@ class _Text(HTMLParser):
             self.out.append("\n")
         elif tag in ("td", "th"):
             self.out.append(" | ")   # or 12 and 5 in two cells read 125
+        elif tag == "sup":
+            self._raised = True
         elif tag == "a":
             self._href = dict(attrs).get("href") or ""
 
@@ -198,11 +201,16 @@ class _Text(HTMLParser):
             if self._href.startswith(("http://", "https://")):
                 self.out.append(f" <{self._href}>")
             self._href = ""
+        elif tag == "sup":
+            self._raised = False
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
         elif not self.skip:
+            if self._raised and re.match(r"[-\u2212+]?\d", data):
+                data = "^" + data   # 10<sup>6</sup> is not 106, and 500 with footnote 1 is not 5001
+            self._raised = False
             self.out.append(data)
 
 
