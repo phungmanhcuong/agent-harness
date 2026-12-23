@@ -173,8 +173,17 @@ class _Text(HTMLParser):
         self._in_title = False
         self._href = ""
         self._raised = False   # inside <sup>, before its text
+        self._formula: int | None = None   # where the open <math> began in `out`
+        self._tex = ""                     # and the TeX that came with it
+        self._drawn = False   # a <math> was just read
+        self._inside, self._open = "", 0   # an element that is left out, and how many of its kind are open
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        if self._open:
+            self._open += tag == self._inside
+        elif a.get("class") == "katex-html" and self._drawn:   # KaTeX draws the formula again with these, after it gave it as <math>
+            self._inside, self._open, self._drawn = tag, 1, False
         if tag in SKIP_TAGS:
             if tag == "head":
                 return  # the title is inside head; scripts and styles there are skipped by their own tags
@@ -187,10 +196,19 @@ class _Text(HTMLParser):
             self.out.append(" | ")   # or 12 and 5 in two cells read 125
         elif tag == "sup":
             self._raised = True
+        elif tag == "math":
+            self._formula, self._tex = len(self.out), a.get("alttext") or ""
+        elif tag == "annotation" and self._formula is not None:
+            if a.get("encoding", "") != "application/x-tex":
+                self._inside, self._open = tag, 1
+                return
+            del self.out[self._formula:]   # it holds the formula as TeX: that is kept, because the signs alone read 10^6 as 106
         elif tag == "a":
-            self._href = dict(attrs).get("href") or ""
+            self._href = a.get("href") or ""
 
     def handle_endtag(self, tag: str) -> None:
+        if self._open and tag == self._inside:
+            self._open -= 1
         if tag in SKIP_TAGS and tag != "head":
             self.skip = max(0, self.skip - 1)
         elif tag == "title":
@@ -203,11 +221,15 @@ class _Text(HTMLParser):
             self._href = ""
         elif tag == "sup":
             self._raised = False
+        elif tag == "math" and self._formula is not None:
+            if self._tex:
+                self.out[self._formula:] = [self._tex.replace("\\%", "%")]
+            self._formula, self._drawn = None, True
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
-        elif not self.skip:
+        elif not self.skip and not self._open:
             if self._raised and re.match(r"[-\u2212+]?\d", data):
                 data = "^" + data   # 10<sup>6</sup> is not 106, and 500 with footnote 1 is not 5001
             self._raised = False

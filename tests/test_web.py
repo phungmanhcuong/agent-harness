@@ -41,6 +41,18 @@ def test_an_exponent_or_a_footnote_mark_does_not_become_part_of_the_number(html:
     assert page_text(html)[1] == text
 
 
+@pytest.mark.parametrize("formula, text", [
+    # as arXiv's HTML pages have it: the signs, then the same as TeX
+    (r'<math alttext="\tau^{2}"><semantics><msup><mi>τ</mi><mn>2</mn></msup><annotation encoding="application/x-tex">\tau^{2}</annotation></semantics></math>', r"\tau^{2}"),
+    (r'<math alttext="94\%"><semantics><mrow><mn>94</mn><mo>%</mo></mrow><annotation encoding="application/x-tex">94\%</annotation></semantics></math>', "94%"),
+    # as KaTeX has it: the signs, the TeX, and the formula drawn with spans
+    ('<span class="katex"><span class="katex-mathml"><math><semantics><msup><mn>10</mn><mn>6</mn></msup><annotation encoding="application/x-tex">10^6</annotation></semantics></math></span>'
+     '<span class="katex-html" aria-hidden="true"><span class="mord">10</span><span class="mord">6</span></span></span>', "10^6"),
+])
+def test_a_formula_comes_once_as_tex(formula: str, text: str) -> None:
+    assert page_text(f"<p>Take {formula} of them.</p>")[1] == f"Take {text} of them."
+
+
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://e.org/x", "http://user:pw@e.org/", "http:///nohost", "gopher://x"])
 def test_only_plain_http_urls(url: str) -> None:
     with pytest.raises(ToolError):
