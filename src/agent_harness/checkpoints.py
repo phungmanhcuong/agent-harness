@@ -338,8 +338,8 @@ def _undo(run_dir: Path, force: bool) -> str:
     if loaded.undone:
         raise ValueError("this run was already undone")
     if not loaded.checkpoints:
-        raise ValueError("this run has no snapshots (it was not a code run, or git was missing), so it cannot be undone")
-    if loaded.end is None and not force:
+        raise ValueError(f"this run has no snapshots ({loaded.checkpoints_stopped or 'it was not a code run'}), so it cannot be undone")
+    if loaded.end is None and loaded.working and not force:
         raise ValueError("this run was cut off before its end, so what its last step changed is not known. Nothing was undone. Continue it with harness "
                          "resume, or use --force to put back what the snapshots show.")
     if loaded.checkpoints_stopped and not force:
@@ -364,7 +364,8 @@ def _undo(run_dir: Path, force: bool) -> str:
         if both and not force:
             raise ValueError(f"someone else changed these files too while the run was not working on them: {', '.join(both)}. Nothing was undone. "
                              "Use --force to put them back as they were before the run (the other changes to them are lost).")
-        later = set(cp.changed_paths(last, cp.tree(index), index=index))
+        now = cp.tree(index)   # a file that is as before the run again (put back by hand, or by an undo that was cut) is no clash
+        later = {*cp.changed_paths(last, now, index=index)} & {*cp.changed_paths(start, now, index=index)}
         clash = sorted({c["path"] for c in touched for path in later if _overlaps(c["path"], path)})
         if clash and not force:
             raise ValueError(f"these files were changed after the run: {', '.join(clash)}. Nothing was undone. "

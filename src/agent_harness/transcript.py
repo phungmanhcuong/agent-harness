@@ -89,9 +89,9 @@ class Loaded:
     fix_paths: list[str] = field(default_factory=list)          # files edited after the first failed check        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
     outside: set[str] = field(default_factory=set)   # of these, the ones that show what changed while no step of the run was working
-    working: bool = False   # cut off while a step or the end check could be changing files
-    checkpoints_stopped: str = ""   # why snapshots stopped after the first one, if they did: later changes are not known
+    checkpoints_stopped: str = ""   # why snapshots stopped, if they did: later changes are not known
     undone: bool = False
+    working: bool = False   # cut off while a step or the end check could be changing files
 
 
 def _row(raw: bytes) -> dict[str, Any]:
@@ -202,7 +202,7 @@ def load(path: Path) -> Loaded:
                 p = os.path.normpath(paths_by_call[str(row.get("id"))])
                 if p not in out.fix_paths:
                     out.fix_paths.append(p)
-            if kind == "event" and row.get("name") == "checkpoints_off" and out.checkpoints:
+            if kind == "event" and row.get("name") == "checkpoints_off":
                 out.checkpoints_stopped = str(row.get("reason", "")) or "unknown reason"
             if kind == "event" and row.get("name") == "undone":
                 # The files are as they were before the run. If it goes on, its changes are counted from there.

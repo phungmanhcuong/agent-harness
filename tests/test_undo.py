@@ -622,3 +622,13 @@ def test_a_run_that_goes_on_after_an_undo_is_told_and_can_be_undone_again(ws: Pa
     assert not (ws / "two.txt").exists()
     with pytest.raises(ValueError, match="already undone"):
         undo(a.run_dir)
+
+
+def test_undo_does_not_call_the_state_at_a_resume_the_state_before_the_run(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Checkpoints, "snapshot", lambda self, label, own=True: setattr(self, "reason", "a full disk"))   # none at the start
+    a = _stopped(ws, "echo 1 > one.txt")
+    monkeypatch.undo()
+    monkeypatch.setenv("HARNESS_HOME", str(ws.parent / "home"))
+    Agent.resume(FakeModel([calls(call("shell", command="echo 2 > two.txt")), "Done"]), a.run_dir, max_turns=5).resume_run()
+    with pytest.raises(ValueError, match="no snapshots .a full disk"):
+        undo(a.run_dir)
