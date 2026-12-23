@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import json
 import os
 import re
@@ -263,6 +264,22 @@ def lessons_command(action: str, lid: str, folder: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        code = _main(argv)
+        if sys.stdout:
+            sys.stdout.flush()   # here, not when Python ends: whoever read it may be gone
+        return code
+    except BrokenPipeError:
+        no_reader()
+        return 0
+    except KeyboardInterrupt:
+        print("harness: interrupted", file=sys.stderr)
+        return 130
+
+
+def _main(argv: list[str] | None) -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):   # half an emoji, or an arrow in a pipe on Windows, is written as \u2192:
+        sys.stdout.reconfigure(errors="backslashreplace")   # it must not end the command when the whole run is done
     a = parser().parse_args(argv)
     if a.command == "say":
         if not (Path(a.run_dir) / "transcript.jsonl").exists():

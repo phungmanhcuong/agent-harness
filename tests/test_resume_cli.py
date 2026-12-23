@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -158,3 +159,10 @@ def test_a_reader_that_goes_away_gives_no_traceback(ws: Path, tmp_path: Path) ->
         err = p.stderr.read()
         p.stderr.close()
         assert p.wait(20) == 0 and "Error" not in err and summary in err
+
+
+@pytest.mark.parametrize("encoding, text", [("utf-8", "half an emoji \ud83d"), ("cp1252", "an arrow \u2192")])
+def test_an_answer_the_output_cannot_show_does_not_lose_the_summary(ws: Path, tmp_path: Path, encoding: str, text: str) -> None:
+    run = harness("explore", "q", "--dir", str(ws), "--model", script(tmp_path, [f"{text}, {ANSWER}"]))
+    p = subprocess.run(run, stdin=subprocess.DEVNULL, capture_output=True, env={**os.environ, "PYTHONIOENCODING": encoding})
+    assert p.returncode == 0 and b"Run folder:" in p.stderr, p.stderr[-300:]
