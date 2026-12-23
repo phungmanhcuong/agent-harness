@@ -24,7 +24,7 @@ _COLORS = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", 
 RESUMED_PREFIX = "The run was interrupted and has now resumed."
 
 
-NEEDS_THE_PERSON = frozenset({"approval_needed", "question", "paused", "resumed_by_person", "stopped"})
+NEEDS_THE_PERSON = frozenset({"approval_needed", "question", "paused", "resumed_by_person", "stopped", "lesson_learned", "lessons_switched_off"})
 
 
 def short(text: str, limit: int = 120) -> str:
@@ -102,7 +102,7 @@ class TerminalView:
             self.out.flush()
 
     def __call__(self, label: str, row: dict[str, Any]) -> None:
-        # With --quiet only what needs the person shows: an approval, a question, a pause or a stop.
+        # With --quiet only what needs the person shows: an approval, a question, a pause, a stop, or a new lesson (it may wait for approval).
         if self.level == "quiet" and not (row.get("type") == "event" and row.get("name") in NEEDS_THE_PERSON):
             return
         with self._lock:   # all lines of one event together: a note from the input thread never lands inside a diff
@@ -218,7 +218,7 @@ class TerminalView:
         elif name == "lessons_unavailable":
             self._say(label, f"📚 Lessons are off for this run: {row.get('reason', '')}", "yellow")
         elif name == "lessons_switched_off":
-            self._say(label, f"📚 Runs with these lessons kept failing, so they are not used any more: {', '.join(row.get('ids') or [])}. "
+            self._say(label, f"📚 Runs with a lesson kept failing, so it and what was learned from it are not used any more: {', '.join(row.get('ids') or [])}. "
                       f"To use one again: harness lessons approve ID --dir {shlex.quote(str(row.get('dir')))}", "yellow")
         elif name == "paused":
             self._say(label, "⏸  Paused. Press Enter to continue, type a message and press Enter, or type /stop.", "yellow")

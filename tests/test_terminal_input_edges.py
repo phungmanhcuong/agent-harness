@@ -61,8 +61,10 @@ def test_quiet_still_shows_what_needs_the_person() -> None:
     view("", {"type": "event", "name": "approval_needed", "id": "t1-0", "kind": "command", "tool": "shell", "shown": "rm -rf build"})
     view("", {"type": "event", "name": "question", "id": "q1", "question": "Which database?"})
     view("", {"type": "event", "name": "paused"})
+    view("", {"type": "event", "name": "lesson_learned", "id": "L3", "text": "T", "trust": "outside"})
     text = out.getvalue()
     assert "rm -rf build" in text and "Which database?" in text and "Paused" in text and "▶ list" not in text
+    assert "It needs your approval before it is used: harness lessons approve L3" in text
 
 
 def test_the_input_reader_survives_an_error() -> None:

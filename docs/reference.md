@@ -32,7 +32,7 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 | `--lessons-read-only` | off | Use lessons from earlier runs, but write no new ones. |
 | `--use-unapproved-lessons` | off | Also use lessons built on outside text (command output, web pages) that nobody has approved yet. Less safe: such text can carry instructions meant to mislead the model. |
 | `--web` | off | Also show the run on a web page on this computer: the steps, the plan, approve or deny, send a message, pause, stop. The address, with its key, is printed when the run starts. |
-| `--quiet` | off | Do not show the steps while the agent works; show only the result. |
+| `--quiet` | off | Do not show the steps while the agent works; show only the result and what needs you (an approval, a question, a pause, a new lesson). |
 | `--verbose` | off | Show the steps and the full result of every tool call. |
 
 ### Options of `research`

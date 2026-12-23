@@ -33,8 +33,8 @@ Every step appears as one short line while the agent works, in the terminal by d
 - `💭` is the model's own text for the step: its reasoning as it chose to say it.
 - `▶` is a tool call in a few words; `✓` / `✗` is its result in a few words, and how long it took.
 - `📋` is the agent's plan (the `plan` tool), updated as it works.
-- `--quiet` shows only the result, `--verbose` the full tool results. Colour only in a real terminal; `NO_COLOR`
-  turns it off.
+- `--quiet` shows only the result and what needs you, `--verbose` the full tool results. Colour only in a real
+  terminal; `NO_COLOR` turns it off.
 - Control characters in what the model writes (cursor moves, bidirectional overrides) are written out, never obeyed,
   so a line on screen cannot hide what really runs. A file or a pipe gets the answer exactly as the model wrote it.
 - `harness watch RUN_DIR` shows the same lines from another terminal, also for a run that was resumed.
