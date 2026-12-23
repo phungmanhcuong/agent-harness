@@ -80,6 +80,13 @@ def test_whoever_watches_sees_the_warnings_of_the_end(ws: Path) -> None:
     assert "Test files changed by the agent: tests/test_new.py." in end and "nothing verified this run" in end
 
 
+def test_the_terminal_shows_why_the_check_failed(ws: Path) -> None:
+    out = io.StringIO()
+    config = Config(mode="code", check="echo noise; echo 'E  assert 4 == 5'; false", check_rounds=1, unsafe_shell=True)
+    Agent(FakeModel(["Done.", "Done."]), ws, config, listeners=[TerminalView(out)]).run("q")
+    assert "\n      E assert 4 == 5\n" in out.getvalue() and "command output" not in out.getvalue()
+
+
 def test_quiet_shows_nothing_and_verbose_shows_whole_results(ws: Path) -> None:
     rows = run_rows(ws, [calls(call("read", path="src/app.py")), ANSWER])
     assert render(rows, level="quiet") == ""

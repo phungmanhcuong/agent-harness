@@ -164,7 +164,11 @@ class TerminalView:
             problems = row.get("problems") or []
             self._say(label, f"✗ The harness's check failed (round {row.get('round', '?')}); the agent is sent back:", "red")
             for p in problems[:5]:
-                self._say(label, f"    - {short(str(p), 200)}", "red")
+                first, *output = str(p).split("\n")
+                self._say(label, f"    - {short(first, 200)}", "red")
+                # The end of a command's output says what went wrong. The marker lines around the output are for the model.
+                for line in [x for x in output[1:-1] if x.strip()][-6:]:
+                    self._say(label, f"      {short(line, 160)}", "red")
         elif name == "compacted":
             how = "old tool results were left out" if row.get("how") == "results_left_out" else "older steps were summarised"
             self._say(label, f"🗜  The conversation was getting long: {how}.", "dim")
