@@ -203,6 +203,8 @@ class Agent:
         self._subs = 0
         self._logged_fetched: set[str] = set()
         self._logged_changed: set[str] = set()
+        self._cut_working = False   # a resumed run was cut off while a step could be changing files
+        self._undone = False        # a resumed run: the person undid its changes meanwhile
         self._finished: dict[str, Any] | None = None
         self._started: float | None = None   # when the current part of the run began (time.monotonic)
         self._before = 0.0                    # seconds taken by earlier parts of a resumed run
@@ -491,7 +493,7 @@ class Agent:
         agent.messages = list(loaded.messages)
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
-        agent._finished = loaded.end
+        agent._finished, agent._undone, agent._cut_working = loaded.end, loaded.undone, loaded.working
         agent._task = str(loaded.start.get("task", ""))
         agent._questions = loaded.questions
         agent._steer.extend(PERSON + t for t in loaded.unread_messages)   # read before the run was cut, never given to the model
@@ -572,9 +574,10 @@ class Agent:
                     self._add(Message("tool", "ERROR: the run was interrupted before this call finished. It may have run partly. Check the state before repeating it.",
                                       tool_call_id=c.id, tool_name=c.name, is_error=True))
         self.transcript.event("resumed")
-        # What changed since the run ended is not its work. If it was cut off, its last step may have changed files: they count as its own.
-        self._snapshot_files("resumed", own=self._finished is None)
-        self._add(Message("user", "The run was interrupted and has now resumed. Files read earlier must be read again before they are changed. Continue the task."))
+        # What changed since the run ended is not its work. If it was cut off during a step, that step may have changed files: they count as its own.
+        self._snapshot_files("resumed", own=self._finished is None and self._cut_working)
+        undone = " The person has undone this run: what its snapshots show was put back. Look at a file before you rely on what you did to it." if self._undone else ""
+        self._add(Message("user", f"The run was interrupted and has now resumed.{undone} Files read earlier must be read again before they are changed. Continue the task."))
         return self._loop()
 
     # -- the loop ---------------------------------------------------------------------------

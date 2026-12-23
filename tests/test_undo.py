@@ -610,3 +610,15 @@ def test_undo_never_deletes_files_that_git_ignored_before_the_run(ws: Path, chan
     a = run_code(ws, [calls(call("shell", command=f"{change}; echo n > new.txt; echo n > sub/new.txt")), "Done"])
     assert "there before the run" in undo(a.run_dir) and all((ws / f).exists() for f in mine)
     assert not (ws / "new.txt").exists() and not (ws / "sub" / "new.txt").exists()
+
+
+def test_a_run_that_goes_on_after_an_undo_is_told_and_can_be_undone_again(ws: Path) -> None:
+    a = _stopped(ws, "echo 1 > one.txt")
+    undo(a.run_dir)
+    model = FakeModel([calls(call("write", path="two.txt", content="2\n")), "Done"])
+    r = Agent.resume(model, a.run_dir, max_turns=5).resume_run()
+    assert "has undone" in model.calls[0][1][-1].text and r.changes is not None and [c["path"] for c in r.changes] == ["two.txt"]
+    undo(a.run_dir)
+    assert not (ws / "two.txt").exists()
+    with pytest.raises(ValueError, match="already undone"):
+        undo(a.run_dir)

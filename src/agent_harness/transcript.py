@@ -182,6 +182,7 @@ def load(path: Path) -> Loaded:
             elif kind == "end":
                 out.end = row
             if kind == "event" and row.get("name") == "checkpoint" and isinstance(row.get("commit"), str):
+                out.undone = False   # the run went on after an undo: it can be undone again
                 out.checkpoints.append(row["commit"])
                 if row.get("own") is False:
                     out.outside.add(row["commit"])
@@ -204,7 +205,10 @@ def load(path: Path) -> Loaded:
             if kind == "event" and row.get("name") == "checkpoints_off" and out.checkpoints:
                 out.checkpoints_stopped = str(row.get("reason", "")) or "unknown reason"
             if kind == "event" and row.get("name") == "undone":
-                out.undone = True
+                # The files are as they were before the run. If it goes on, its changes are counted from there.
+                out.undone, out.failure_commit, failed_yet = True, None, False
+                for known in (out.checkpoints, out.outside, out.changed, out.fix_paths, out.check_failures):
+                    known.clear()
             if kind == "event" and row.get("name") == "question" and re.fullmatch(r"q\d{1,9}", str(row.get("id", ""))):
                 out.questions = max(out.questions, int(str(row["id"])[1:]))
             if kind == "event" and row.get("name") == "lessons_used" and isinstance(row.get("ids"), list):
