@@ -102,6 +102,7 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError(f"not a folder: {ctx.workspace.show(full)}")
     pattern = a.get("glob", "")
     out: list[str] = []
+    more = 0
     if pattern:
         if pattern.startswith(("/", "~")) or ".." in Path(pattern).parts:
             raise ToolError(f"the glob must be relative and without '..': {pattern}")
@@ -109,7 +110,10 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
             found = sorted(p for p in full.glob(pattern) if not ({x.casefold() for x in p.relative_to(full).parts} & SKIP_DIRS))
         except (ValueError, NotImplementedError, OSError) as e:
             raise ToolError(f"bad glob '{pattern}': {e}") from e
-        for p in found:
+        for n, p in enumerate(found):
+            if len(out) == MAX_ENTRIES:
+                more = len(found) - n   # not shown, so not looked at any further: that is the slow part
+                break
             # glob can follow a symlink out of the workspace; show only what read would accept.
             try:
                 ctx.workspace.readable(str(p))
@@ -117,7 +121,11 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
                 continue
             out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
     else:
-        for p in sorted(full.iterdir()):
+        found = sorted(full.iterdir())
+        for n, p in enumerate(found):
+            if len(out) == MAX_ENTRIES:
+                more = len(found) - n
+                break
             try:
                 ctx.workspace.readable(str(p))   # a link that leads out of the readable folders is not shown
             except Denied:
@@ -125,8 +133,8 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
             out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
     if not out:
         return "no entries"
-    more = f"\n[{len(out) - MAX_ENTRIES} more not shown; narrow the glob]" if len(out) > MAX_ENTRIES else ""
-    return "\n".join(out[:MAX_ENTRIES]) + more
+    more += max(0, len(out) - MAX_ENTRIES)
+    return "\n".join(out[:MAX_ENTRIES]) + (f"\n[{more} more not shown; narrow the glob]" if more else "")
 
 
 def _search(ctx: Context, a: dict[str, Any]) -> str:
@@ -142,6 +150,7 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError(f"the glob must be relative and without '..': {glob}")
     files = [start] if start.is_file() else _walk(start)
     base = start if start.is_dir() else start.parent
+    real: dict[Path, bool] = {}   # is this folder its own real path? Asked once for a folder, not for each file in it
     hits: list[str] = []
     for f in files:
         if glob and not _glob_match(f.relative_to(base).as_posix() if _under(f, base) else f.name, glob):
@@ -149,9 +158,13 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
         try:
             st = f.lstat()
             # Only plain files: reading a named pipe would wait for ever, and a link is searched where its target really is.
-            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or ctx.workspace.readable(str(f)) != f:
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
                 continue
-            data = f.read_bytes()
+            if f.parent not in real:
+                real[f.parent] = os.path.realpath(f.parent) == str(f.parent)
+            if not real[f.parent]:
+                continue
+            data = ctx.workspace.may_read(f, str(f)).read_bytes()   # a plain file in a real folder: its path is the real one
         except (OSError, Denied):
             continue
         if b"\x00" in data[:8192]:

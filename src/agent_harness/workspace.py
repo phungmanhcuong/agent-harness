@@ -107,7 +107,10 @@ class Workspace:
         return _resolve(p if p.is_absolute() else self.root / p)
 
     def readable(self, path: str) -> Path:
-        full = self._full(path)
+        return self.may_read(self._full(path), path)
+
+    def may_read(self, full: Path, path: str) -> Path:
+        """The rules of readable() for a path that is already the real one (no link in it)."""
         if _inside(full, self.run_dir):
             return full
         if self.read_roots is not None:
