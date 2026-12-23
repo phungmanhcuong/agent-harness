@@ -63,7 +63,7 @@ _SECRETS = [
     re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                   # user:password@ in a URL
 ]
 # DB_PASSWORD=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
-_ASSIGNED = re.compile(r"""(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
+_ASSIGNED = re.compile(r"""(?i)((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
                        r"""[A-Za-z0-9_.-]*)(["']?\]?\s*(?:==|:=|[:=])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # also env["X_PASSWORD"] = "..."   # a quoted value whole
 _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
