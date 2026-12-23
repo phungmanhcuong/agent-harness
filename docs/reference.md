@@ -123,7 +123,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 
 | Tool | Modes | What it does | Limits |
 |---|---|---|---|
-| `read` | all | Reads a text file with line numbers | 2,000 lines per call (then `offset`); 5 MB per file |
+| `read` | all | Reads a text file with line numbers | 2,000 lines per call (then `offset`); 2,000 characters of a line, and a note says how many more there are; 5 MB per file |
 | `list` | all | Lists a folder, or the paths that match a glob such as `**/*.py` | 500 entries |
 | `search` | all | Searches file contents with a regular expression | 200 matches |
 | `edit` | code, research | Replaces exact text in a file that was read in this run | The text must match exactly once (or `replace_all`) |

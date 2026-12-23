@@ -24,3 +24,10 @@ def test_line_ends_as_before(ro: Context, ws: Path, text: str, shown: str) -> No
     assert _read(ro, {"path": "f.txt"}) == shown
     # An empty line at the end is a match for "empty line" only if the file has one.
     assert _search(ro, {"pattern": "^$", "path": "f.txt"}).count("f.txt:") == shown.count("\t") - sum(shown.count(f"\t{c}") for c in "ab")
+
+
+def test_a_line_that_is_cut_says_so(ro: Context, ws: Path) -> None:
+    (ws / "a.json").write_text("x" * 2000 + "\n" + "y" * 5000 + "\nend\n")
+    first, second, third = _read(ro, {"path": "a.json"}).split("\n")
+    assert first == "1\t" + "x" * 2000 and third == "3\tend"
+    assert second == "2\t" + "y" * 2000 + " [... 3000 more characters of this line are not shown]"

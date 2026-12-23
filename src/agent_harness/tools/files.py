@@ -81,7 +81,8 @@ def _read(ctx: Context, a: dict[str, Any]) -> str:
     ctx.seen[str(full)] = _stamp(full)   # only a read that showed something counts as having read the file
     if not lines:
         return f"{shown}: empty file"
-    out = [f"{offset + i}\t{line[:MAX_LINE_CHARS]}" for i, line in enumerate(part)]
+    out = [f"{offset + i}\t{line[:MAX_LINE_CHARS]}" + (f" [... {len(line) - MAX_LINE_CHARS} more characters of this line are not shown]" if len(line) > MAX_LINE_CHARS else "")
+           for i, line in enumerate(part)]
     last = offset + len(part) - 1
     if last < len(lines):
         out.append(f"[lines {offset}-{last} of {len(lines)}; read more with offset={last + 1}]")
