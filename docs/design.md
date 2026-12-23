@@ -307,7 +307,8 @@ check command, the report folder, the limits and the `--net`, `--unsafe-shell` a
 come from the record, and the command prints them before it starts. Resume only a run folder you trust: its
 record decides which command is run as the check, whether the shell has a sandbox and a network, and which
 folder the agent may write. The
-model does not come from the record; without `--model` the default is used. A tool call that was cut
+model does not come from the record; without `--model` the default is used. Each result is in the record as soon as
+its call ends, so what finished in a step is kept. A tool call that was cut
 off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
 result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
 changed. Fetched pages and their text are remembered. Token counts continue (they are written on every line,

@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,7 +14,7 @@ from agent_harness import Agent, Config, FakeModel, ModelError, Reply, call, cal
 from agent_harness.claude_sdk import ClaudeSDKModel, _prompt, _system, parse
 from agent_harness.cli import main
 from agent_harness.loop import DONE, TURN_LIMIT
-from agent_harness.messages import Message
+from agent_harness.messages import Message, ToolCall
 from agent_harness.transcript import load
 
 from . import conftest
@@ -71,6 +72,35 @@ def test_resume_needs_a_run_folder(tmp_path: Path) -> None:
     (tmp_path / "transcript.jsonl").write_text('{"type": "start", "config": {}}\n')
     with pytest.raises(ValueError, match="not a run folder"):
         Agent.resume(FakeModel([]), tmp_path)
+
+
+@pytest.mark.parametrize("first, answer, kept", [
+    (call("shell", command="echo '3 failed, 200 passed'"), {}, "3 failed"),
+    (call("ask", question="Which database?"), {"answer": "Use Postgres"}, "Use Postgres"),
+    (call("write", path="gen.py", content="x"), {"answer": "no", "reason": "that file is generated"}, "that file is generated"),
+])
+def test_what_finished_in_a_step_is_kept_when_a_later_call_is_cut_off(ws: Path, first: ToolCall, answer: dict[str, str], kept: str) -> None:
+    """A command's result, the person's answer, and the person's no with its reason."""
+    from agent_harness.inbox import Inbox
+    box: list[Agent] = []
+
+    def listen(label: str, row: dict[str, Any]) -> None:
+        if row.get("name") in ("question", "approval_needed"):
+            Inbox(box[0].run_dir / "inbox.jsonl").post({"type": "answer", "id": row["id"], **answer})
+        if row.get("name") == "tool_start" and row.get("id") == "t1-1":
+            raise KeyboardInterrupt                                       # the process dies during the second call
+
+    config = Config(mode="code", unsafe_shell=True, interactive=first.name == "ask", ask=first.name == "write")
+    a = Agent(FakeModel([calls(first, call("shell", command="sleep 60"))]), ws, config, listeners=[listen])
+    box.append(a)
+    with pytest.raises(KeyboardInterrupt):
+        a.run("q")
+    model = FakeModel([ANSWER])
+    again = Agent.resume(model, a.run_dir)
+    assert again.usage.tool_calls == 1
+    again.resume_run()
+    results = [m for m in model.calls[0][1] if m.role == "tool"]
+    assert len(results) == 2 and kept in results[0].text and "interrupted" not in results[0].text and "interrupted" in results[1].text
 
 
 @pytest.mark.parametrize("then, now", [(True, False), (False, True)])
