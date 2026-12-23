@@ -134,4 +134,5 @@ stays the default.
 - **Behaviour, checked in a real browser:** the page keeps still (only the steps scroll); "Sent" shows at once, and a
   text that is too long is refused, never cut; a new approval card waits 0.8 seconds before its buttons work; a failed
   send gives the buttons back; a sub-agent's rows never change the page's state; the whole answer is shown when the
-  run ends; the talk box closes then, and opens again when the run is resumed.
+  run ends; the talk box closes then, and opens again when the run is resumed; if the harness is gone, the page says
+  so.

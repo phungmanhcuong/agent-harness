@@ -202,3 +202,9 @@ def test_the_page_opens_again_when_a_run_is_resumed(live: WebPage) -> None:
 def test_the_whole_answer_is_shown_when_the_run_ends(live: WebPage) -> None:
     body = _get(live, "/")[2].decode()
     assert 'id="result-text"' in body and 'text($("result-text"), row.answer)' in body   # the steps show only its first 160 characters
+
+
+def test_the_page_says_when_the_harness_is_gone(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert 'if (!over) { setStatus("not connected"); line(' in body                 # not "working" for ever
+    assert "listen().catch(lost);" in body and "\n  lost();\n" in body              # when the stream breaks, and when it just ends

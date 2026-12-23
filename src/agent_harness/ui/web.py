@@ -331,7 +331,7 @@ const key = new URLSearchParams(location.hash.slice(1)).get("key");
 history.replaceState(null, "", location.pathname);   // the key does not stay in the address bar or the history
 const $ = (id) => document.getElementById(id);
 const talk = $("message").placeholder;
-let openApproval = null, openQuestion = null;
+let openApproval = null, openQuestion = null, over = false;
 function text(el, value) { el.textContent = value; }
 function line(t, style) {
   const box = $("steps"); const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -355,7 +355,7 @@ function handle(ev) {
   const row = ev.row;
   if (row.label) return;   // a sub-agent's rows are lines only, never page state (plan, cards, pause, status)
   if (row.name === "resumed") {   // the run goes on after its end, or after it was cut: open the page again, drop cards that nobody waits for
-    openApproval = openQuestion = null; for (const id of ["approval", "question", "result", "resume"]) $(id).classList.add("hidden");
+    over = false; openApproval = openQuestion = null; for (const id of ["approval", "question", "result", "resume"]) $(id).classList.add("hidden");
     $("pause").classList.remove("hidden"); busy(["send", "pause", "resume", "stop", "message"], false); $("message").placeholder = talk; setStatus("working");
   }
   if (row.type === "start" && !row.label) { text($("task"), row.task + "  (" + row.mode + " mode)"); setStatus("working"); }
@@ -377,12 +377,16 @@ function handle(ev) {
   if (row.name === "paused") { setStatus("paused"); $("pause").classList.add("hidden"); $("resume").classList.remove("hidden"); }
   if (row.name === "resumed_by_person") { setStatus("working"); $("resume").classList.add("hidden"); $("pause").classList.remove("hidden"); }
   if (row.type === "end" && !row.label) {
+    over = true;
     setStatus(row.status === "done" ? "done" : "not done: " + row.status);
     if (row.answer) { text($("result-title"), row.status === "done" ? "Answer" : "The last thing the agent said"); text($("result-text"), row.answer); $("result").classList.remove("hidden"); }
     busy(["send", "pause", "resume", "stop"], true);      // nothing can reach a run that has ended
     $("message").disabled = true; $("message").placeholder = "The run has ended; messages can no longer reach it.";
     $("approval").classList.add("hidden"); $("question").classList.add("hidden");
   }
+}
+function lost() {   // the stream ended or broke: nothing more will come
+  if (!over) { setStatus("not connected"); line("The harness has closed this page or was stopped. What is shown here may be out of date.", "red"); }
 }
 async function listen() {
   if (!key) { text($("task"), "Open the address printed in the terminal: it includes the key."); setStatus("no key"); return; }
@@ -397,6 +401,7 @@ async function listen() {
       if (one) { try { handle(JSON.parse(one)); } catch (e) { console.error("harness: could not show a row", e); } }
     }
   }
+  lost();
 }
 async function answer(choice) {
   if (!openApproval) return;
@@ -422,6 +427,6 @@ $("send").onclick = async () => {
   if (ok) { $("message").value = ""; sent("Sent. The agent reads it before its next step."); }
 };
 $("pause").onclick = () => post("/pause"); $("resume").onclick = () => post("/resume"); $("stop").onclick = () => post("/stop");
-listen();
+listen().catch(lost);
 </script></body></html>
 """
