@@ -106,7 +106,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `check_failed` | The end check still failed after 3 rounds of feedback | 1 |
 | `turn_limit` | `--max-turns` was reached | 1 |
 | `token_limit` | `--max-tokens` was reached | 1 |
-| `stuck` | The same tool call returned the same result 5 times | 1 |
+| `stuck` | The same tool call returned the same result 5 times, with no new change to a file in between | 1 |
 | `model_error` | The model could not be reached, 3 times in a row | 1 |
 | `stopped` | A person asked it to stop (`harness say --stop`, or from the terminal) | 1 |
 | | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login | 2 |
@@ -153,7 +153,7 @@ characters and the file's name.
 | `model_retries` | 2 | Extra tries after a failed model call |
 | `parallel` | 4 | Tool calls of one turn run at the same time when all of them only read |
 | `sub_turns` | 20 | Turn limit of each sub-agent |
-| `same_call_limit` | 5 | The same call with the same result this many times ends the run as `stuck` |
+| `same_call_limit` | 5 | The same call with the same result this many times, with no new change to a file in between, ends the run as `stuck` |
 | `check` | `""` | As `--check` |
 | `report_dir` | `""` | As `--out`; empty means `<dir>/reports/<run>` |
 | `read_workspace` | `False` | As `--read-workspace` |

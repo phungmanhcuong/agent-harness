@@ -199,6 +199,7 @@ class Agent:
         self._keys: dict[str, str] = {}     # tool call id -> fingerprint of the call and its full result
         self._compact_floor = 0     # the size right after the last compaction
         self._repeats: dict[str, int] = {}
+        self._changing: set[str] = set()     # the calls that changed a file so far, each one once
 
     # -- public -----------------------------------------------------------------------------
 
@@ -600,8 +601,9 @@ class Agent:
             results = self._run_tools(calls)
             worst = 0
             for i, (tc, m) in enumerate(zip(calls, results, strict=True)):
-                # The same call with the same result, however many other calls came between.
-                key = self._keys.pop(tc.id)
+                # The same call with the same result, however many other calls came between, unless one of them was new and
+                # changed a file: that the linter still passes after the next edit is news, not a repeat.
+                key = f"{len(self._changing)} {self._keys.pop(tc.id)}"
                 n = self._repeats[key] = self._repeats.get(key, 0) + 1
                 worst = max(worst, n)
                 if n >= 3:
@@ -611,8 +613,13 @@ class Agent:
             self._log_fetched()   # before the results: a run cut right after them still knows its pages
             for m in results:
                 self._add(m)
-            if any(tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK) for tc in calls):
+            acting = [(tc, m) for tc, m in zip(calls, results, strict=True) if tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK)]
+            if acting:
+                before = self.checkpoints.files if self.checkpoints else ""
                 self._snapshot_files(f"after step {self.usage.model_calls}")
+                if (self.checkpoints and self.checkpoints.files != before) or any(self.tools[tc.name].kind == WRITE and not m.is_error for tc, m in acting):
+                    # Without the result: a test command that also writes a log counts once, however its output differs.
+                    self._changing |= {json.dumps([tc.name, tc.args], sort_keys=True, default=str) for tc, _ in acting}
             if self._check_failures:   # files edited in a step after a failed check: candidates for the fix
                 self._fix_paths |= {_rel(str(tc.args.get("path", ""))) for tc, m in zip(calls, results, strict=True)
                                     if tc.name in self.tools and self.tools[tc.name].kind == WRITE and not m.is_error}

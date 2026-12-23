@@ -78,6 +78,7 @@ class Checkpoints:
             self.ok, self.reason = False, f"the snapshot store would be inside the project ({store})"
         self.start: str | None = None
         self.last: str | None = None
+        self.files = ""   # git's id of the project's content at the last snapshot: the same files give the same id
         self.seeded = False
         self.left_out: list[str] = []
         if self.exclude.exists():   # a later Checkpoints for the same run (undo) keeps the folders left out before
@@ -176,7 +177,7 @@ class Checkpoints:
             return None
         if self.start is None:
             self.start = commit
-        self.last = commit
+        self.last, self.files = commit, tree
         return commit
 
     def _forget_ignored(self, index: Path) -> None:

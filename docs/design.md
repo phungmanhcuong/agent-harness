@@ -73,7 +73,9 @@ task ──► ask the model ──► tool calls? ──yes──► run them �
   that the run ends with the status `check_failed`, never `done`.
 - **Other ways a run ends:** the turn limit (50), the token limit for the whole run including sub-agents
   (3,000,000), a model call that fails 3 times, and the same tool call returning the same result 5 times in
-  one run, with or without other calls between (`stuck`; from the third time the model is told). mini-swe-agent has no turn limit by default and codex and
+  one run, with or without other calls between (`stuck`; from the third time the model is told). After a call that changed
+  a file in a way not tried before the count starts again, so a linter that passes after each of five edits is no loop; an
+  edit that is made and taken back again and again still is. mini-swe-agent has no turn limit by default and codex and
   pi have none in the code read; a limit costs nothing and stops a run that will not end by itself.
 - **Messages during a run.** `Agent.steer(text)` queues a user message; it is read before the next model call,
   and an answer given while a message waits does not end the run. pi and codex have the same queue.
