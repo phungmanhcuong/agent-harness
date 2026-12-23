@@ -227,29 +227,37 @@ class LessonStore:
 
     # -- reading and writing --------------------------------------------------------------------
 
-    def _rows(self) -> list[dict[str, Any]]:
-        """Every row, the empty rows of deleted lessons included."""
-        if not self.path.exists():
-            return []
-        out = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
+    def _read(self) -> tuple[list[dict[str, Any]], list[bytes]]:
+        """Every row, the empty rows of deleted lessons included, and the lines that cannot be read (a person may have
+        edited the file)."""
+        rows, bad = [], []
+        # Only a newline ends a line: a text may hold other line breaks, such as U+2028.
+        for line in self.path.read_bytes().split(b"\n") if self.path.exists() else []:
             try:
                 row = json.loads(line)
             except ValueError:
-                continue
-            if isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("text"), str):
-                out.append(row)
-        return out
+                row = None
+            if isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("id", "text", "mode", "status")) and isinstance(
+                    row.get("evidence") or {}, dict) and all(isinstance(row.get(k) or [], list) for k in ("files", "from_lessons")):
+                rows.append(row)
+            elif line.strip():
+                bad.append(line)
+        return rows, bad
+
+    def _rows(self) -> list[dict[str, Any]]:
+        return self._read()[0]
 
     def all(self) -> list[dict[str, Any]]:
         return [x for x in self._rows() if x.get("status") != DELETED]
 
     def _save(self, rows: list[dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        bad = self._read()[1]   # kept: a person may still repair them
         fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".lessons.", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            for row in rows:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        with os.fdopen(fd, "wb") as f:
+            for row in rows:   # backslashreplace: the evidence can hold half a character that UTF-8 cannot write
+                f.write(json.dumps(row, ensure_ascii=False).encode("utf-8", "backslashreplace") + b"\n")
+            f.writelines(line + b"\n" for line in bad)
         os.chmod(name, 0o600)
         os.replace(name, self.path)
 
@@ -261,8 +269,9 @@ class LessonStore:
             return self._add(lesson)
 
     def _add(self, lesson: dict[str, Any]) -> str:
-        rows = self._rows()
+        rows, bad = self._read()
         used = [_number(x["id"]) for x in rows] + [_number(i) for r in self._runs() for i in (r.get("shown") or [])]
+        used += [int(n) for line in bad for n in re.findall(rb'"id":\s*"L(\d+)"', line)]
         lid = f"L{max(used, default=0) + 1}"
         row = {"mode": "explore", "kind": "person", "trust": "outside", "evidence": {}, "status": "new",
                "shown": 0, "done": 0, "failed": 0, "confirmed": 1, "from_lessons": [], "created": round(time.time()),
@@ -408,7 +417,7 @@ class LessonStore:
         """Each run once, with its latest result, in the order of those results (a resumed run counts once)."""
         latest: dict[str, dict[str, Any]] = {}
         if self.runs_path.exists():
-            for line in self.runs_path.read_text(encoding="utf-8").splitlines():
+            for line in self.runs_path.read_bytes().split(b"\n"):
                 try:
                     r = json.loads(line)
                 except ValueError:

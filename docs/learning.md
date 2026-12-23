@@ -110,6 +110,7 @@ same filter. Evidence from check output never reaches the prompt. You see `📚 
 - **Review.** When a lesson is retired or becomes doubtful, every lesson written in a run that used it goes to
   `review`, all the way down, because it may have copied the mistake.
 - **Deleting** removes the text and evidence but keeps the id, so a later lesson never inherits its counts.
+- A line of the file that cannot be read (after an edit by hand, say) is skipped and kept, so you can repair it.
 - Runs at the same time cannot lose each other's changes: every change to the store holds a file lock.
 
 ## Your control

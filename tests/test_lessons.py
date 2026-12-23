@@ -899,3 +899,21 @@ def test_a_damaged_store_does_not_stop_a_run(ws: Path) -> None:
     store.add({"mode": "explore", "text": "T", "kind": "person", "trust": "person", "evidence": {}})
     store.path.write_bytes(store.path.read_bytes() + b"\xff\n")
     assert Agent(Model(["It is at src/app.py:4."]), ws, Config()).run("q").status == DONE
+
+
+@pytest.mark.parametrize("odd", ["\u2028", "\x85", "\ud83d"])   # two line breaks that are no newline, and half of an emoji
+def test_a_lesson_can_be_read_back_whatever_its_evidence_holds(ws: Path, odd: str) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "T", "kind": "person", "trust": "person", "evidence": {"problem": f"one{odd}two"}})
+    assert [x["evidence"]["problem"] for x in store.all()] == [f"one{odd}two"]
+
+
+def test_a_line_that_cannot_be_read_is_skipped_and_kept(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "A", "kind": "person", "trust": "person", "evidence": {}})
+    bad = b'{"id": "L2", "text": "one comma too many",}\n{"id": "L3", "text": "caf\xe9"}\n{"id": "L4", "text": "no mode and no status"}\n'
+    store.path.write_bytes(store.path.read_bytes() + bad)
+    Agent(Model(["It is at src/app.py:4."]), ws, Config()).run("q")       # uses and counts the other one ...
+    assert [(x["id"], x["done"]) for x in store.all()] == [("L1", 1)]
+    assert bad in store.path.read_bytes()                                   # ... and erases nothing a person may still repair
+    assert store.add({"mode": "explore", "text": "B"}) == "L5"              # nor gives its id away
