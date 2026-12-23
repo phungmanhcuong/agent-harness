@@ -73,6 +73,20 @@ def test_resume_needs_a_run_folder(tmp_path: Path) -> None:
         Agent.resume(FakeModel([]), tmp_path)
 
 
+@pytest.mark.parametrize("then, now", [(True, False), (False, True)])
+def test_a_resumed_run_asks_only_when_someone_is_there_now(ws: Path, monkeypatch: pytest.MonkeyPatch, then: bool, now: bool) -> None:
+    """Started in a terminal and resumed by a script (it would wait for an answer for ever), and the reverse."""
+    first = Agent(FakeModel([calls(call("list"))]), ws, Config(max_turns=1, interactive=then))
+    first.run("q")
+    model = FakeModel([ANSWER])
+    monkeypatch.setattr("agent_harness.cli.make_model", lambda name, key: model)
+    monkeypatch.setattr("agent_harness.cli.start_reader", lambda *a: None)
+    monkeypatch.setattr(sys, "stdin", type("Input", (), {"isatty": lambda self: now})())
+    assert main(["resume", str(first.run_dir), "--max-turns", "5"]) == 0
+    system, _, tools = model.calls[0]
+    assert ("ask" in [t["name"] for t in tools]) == ("ask tool" in system) == now
+
+
 def script(tmp_path: Path, steps: list) -> str:
     p = tmp_path / "script.json"
     p.write_text(json.dumps(steps))

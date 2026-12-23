@@ -348,7 +348,8 @@ def _main(argv: list[str] | None) -> int:
         model = make_model(a.model, a.allow_api_key)
         changes = {k: v for k, v in (("max_turns", a.max_turns), ("max_tokens", a.max_tokens)) if v is not None}
         if a.command == "resume":
-            agent = Agent.resume(model, a.run_dir, listeners=listeners, **changes)
+            # Who can answer is a fact of now, not of the record: it decides whether the agent gets the ask tool.
+            agent = Agent.resume(model, a.run_dir, listeners=listeners, interactive=someone_there, **changes)
             config = agent.config
             # These come from the run's record, not from this command line: say so before anything runs.
             taken = [f"workspace {agent.ctx.workspace.root}", f"mode {config.mode}"]
@@ -365,7 +366,6 @@ def _main(argv: list[str] | None) -> int:
             taken += [f"{k}={getattr(config, k)}" for k in ("max_turns", "max_tokens", "window", "check_rounds")]
             print(f"Resuming with the settings of the record: {', '.join(taken)}. Only resume a run folder you trust.", file=sys.stderr)
             agent.config.ask = config.mode == "code" and someone_there
-            agent.config.interactive = someone_there
             agent.ctx.options["ask"] = agent.config.ask
             go = agent.resume_run
         else:
