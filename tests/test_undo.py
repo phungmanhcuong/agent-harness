@@ -525,3 +525,11 @@ def test_the_printed_commands_work_for_a_folder_with_a_space(tmp_path: Path, cap
     out = io.StringIO()
     TerminalView(out)("", {"type": "event", "name": "lesson_learned", "id": "L3", "text": "T", "trust": "outside", "dir": str(root)})
     assert shlex.split(out.getvalue())[-2:] == ["--dir", str(root)]
+
+
+def test_the_summary_gives_the_real_reason_for_missing_snapshots(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "script.json").write_text('["Done."]')
+    monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "script.json" / "home"))   # git is there and the project is small, but no folder can be made here
+    assert main(["code", "q", "--dir", str(ws), "--no-lessons", "--model", f"fake:{tmp_path / 'script.json'}"]) == 0
+    assert "Not a directory" in capsys.readouterr().err.split("no snapshots: ")[1]

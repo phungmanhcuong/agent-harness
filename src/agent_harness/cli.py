@@ -136,7 +136,7 @@ def no_reader() -> None:
 STEERS = re.compile("\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")   # control and direction characters
 
 
-def report(result: Result, config: Config) -> None:
+def report(result: Result, config: Config, no_snapshots: str = "") -> None:
     # On a terminal the model's text must not move the cursor or turn words around. A file or a pipe gets the exact text.
     answer = STEERS.sub(lambda m: visible(m[0]), result.answer) if sys.stdout and sys.stdout.isatty() else result.answer
     try:
@@ -168,7 +168,7 @@ def report(result: Result, config: Config) -> None:
                 say(f"  Undo all changes of this run: harness undo {shlex.quote(str(result.run_dir))}")
         else:
             say(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not "
-                "tracked (no snapshots: git is missing or the project is too large); look at the diff.")
+                f"tracked (no snapshots: {no_snapshots or 'the reason is not known'}); look at the diff.")
             paths = list(result.changed)
         for warning in warnings(config.check, paths):
             say(f"  {warning}")
@@ -399,7 +399,8 @@ def _main(argv: list[str] | None) -> int:
     except (ValueError, ModelError, OSError) as e:
         print(f"harness: {e}", file=sys.stderr)
         return 2
-    report(result, agent.config)   # the agent's own settings: it has filled in the report folder
+    # The agent's own settings: it has filled in the report folder.
+    report(result, agent.config, agent.checkpoints.reason if agent.checkpoints else "")
     if not result.ok:
         limit = f" --max-tokens N   (more than the {result.usage.tokens:,} used so far)" if result.status == TOKEN_LIMIT else ""
         print(f"  To go on: harness resume {shlex.quote(str(result.run_dir))}{same}{limit}", file=sys.stderr)
