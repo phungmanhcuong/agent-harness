@@ -177,3 +177,16 @@ def test_a_third_ctrl_c_quits_at_once_and_the_run_can_be_resumed(tmp_path: Path)
     assert s.finish(5) == 130 and f"harness resume {run_dir}" in s.out and "Traceback" not in s.out   # without waiting 20 s
     script.write_text(json.dumps(["The discount is at shop/cart.py:7"]))
     assert Session(["resume", str(run_dir), "--model", f"fake:{script}"], ROOT).finish() == 0
+
+
+def test_ctrl_c_stops_a_run_in_a_script(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [{"wait": 1.5, **READ}, "The discount is at shop/cart.py:7"])
+    p = subprocess.Popen([sys.executable, "-m", "agent_harness.cli", "explore", "q", "--dir", str(ws), "--model", f"fake:{script}"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        assert p.stdout is not None and "Task" in p.stdout.readline()
+        time.sleep(0.3)
+        p.send_signal(signal.SIGINT)
+        assert "[stopped]" in p.communicate(timeout=10)[0]   # not a pause that waits for Enter
+    finally:
+        p.kill()

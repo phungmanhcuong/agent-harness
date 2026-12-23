@@ -175,7 +175,7 @@ def report(result: Result, config: Config) -> None:
 
 
 @contextlib.contextmanager
-def talking(agent: Agent, view: TerminalView, someone_there: bool) -> Iterator[None]:
+def talking(agent: Agent, view: TerminalView, someone_there: bool, can_continue: bool) -> Iterator[None]:
     """While the agent works: lines typed in the terminal go to its inbox, and Ctrl-C pauses (once), stops (twice)
     or quits at once (three times)."""
     inbox = agent.inbox
@@ -186,10 +186,10 @@ def talking(agent: Agent, view: TerminalView, someone_there: bool) -> Iterator[N
         start_reader(sys.stdin, TerminalInput(inbox.post, lambda: agent.pending, lambda: agent.paused,
                                               lambda text: view.note(text)).handle)
         view.hint = "   (Type a message and press Enter to send it to the agent. Ctrl-C pauses.)"
-    presses: list[float] = []
+    presses: list[float] = [] if can_continue else [0.0]   # nobody could end a pause: the first Ctrl-C stops the run
 
     def on_interrupt(signum: int, frame: Any) -> None:
-        if not (agent._pause_requested.is_set() or agent._stop_requested.is_set()):
+        if can_continue and not (agent._pause_requested.is_set() or agent._stop_requested.is_set()):
             presses.clear()   # the run went on after the last pause: this press is a first one again
         try:
             interrupt(agent, presses, view.note)
@@ -361,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
             live.start()
             print(f"Watch and guide this run in your browser (on this computer only): {live.address}", file=sys.stderr, flush=True)
         try:
-            with talking(agent, view, at_terminal):
+            with talking(agent, view, at_terminal, someone_there):
                 result = go()
         finally:
             if live is not None:
