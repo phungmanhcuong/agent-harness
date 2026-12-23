@@ -342,7 +342,8 @@ def main(argv: list[str] | None = None) -> int:
             agent.ctx.options["ask"] = agent.config.ask
             go = agent.resume_run
         else:
-            config = Config(mode=a.command, interactive=someone_there, **changes)
+            # --yes asks nothing, so the agent gets no ask tool either: its question would wait for someone who may have left.
+            config = Config(mode=a.command, interactive=someone_there and not getattr(a, "yes", False), **changes)
             config.lessons = "off" if a.no_lessons else "read-only" if a.lessons_read_only else "on"
             config.use_unapproved_lessons = a.use_unapproved_lessons
             if a.command == "research":

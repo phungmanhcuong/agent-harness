@@ -190,3 +190,10 @@ def test_ctrl_c_stops_a_run_in_a_script(tmp_path: Path) -> None:
         assert "[stopped]" in p.communicate(timeout=10)[0]   # not a pause that waits for Enter
     finally:
         p.kill()
+
+
+def test_yes_asks_nothing_at_all(tmp_path: Path) -> None:
+    ask = {"tool_calls": [{"name": "ask", "args": {"question": "Percentage or amount?"}}]}
+    ws, script = project(tmp_path, [ask, READ, EDIT, "Fixed shop/cart.py:7"])
+    s = Session(["code", "fix the discount", "--dir", str(ws), "--yes", "--model", f"fake:{script}"], ROOT)
+    assert s.finish(8) == 0 and "The agent asks" not in s.out

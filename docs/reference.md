@@ -49,7 +49,7 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 | `--check CMD` | none | A command the harness runs with `/bin/sh` when the model says it is done, in the same sandbox and for at most 10 minutes (600 s). The run is done only if it exits with 0; the end of the run shows its last lines, because `pytest \| tail`, say, exits with the code of `tail`. Without it nothing is checked, and the end of the run says so. |
 | `--net` | off | Let shell commands use the network. |
 | `--unsafe-shell` | off | Run shell commands without a sandbox. |
-| `--yes` | off | Do not ask before edits, new files and commands. Without it, code mode asks whenever it runs in a terminal (someone can answer); when it does not (a script, CI), it never asks. |
+| `--yes` | off | Do not ask before edits, new files and commands; the agent cannot ask questions either. Without it, code mode asks whenever it runs in a terminal (someone can answer); when it does not (a script, CI), it never asks. |
 
 > [!WARNING]
 > Without `--net`, macOS closes all networking for a command, `127.0.0.1` included, so tests that open a local
@@ -164,7 +164,7 @@ characters and the file's name.
 | `ask` | `False` | Code mode: ask a person before each edit, new file and command; the command line sets it when run in a terminal |
 | `lessons` | `"on"` | `"on"`: use and write lessons; `"read-only"`: use them only; `"off"`: neither |
 | `use_unapproved_lessons` | `False` | As `--use-unapproved-lessons` |
-| `interactive` | `False` | A person can answer now: the agent gets the `ask` tool. The command line sets it when run in a terminal |
+| `interactive` | `False` | A person can answer now: the agent gets the `ask` tool. The command line sets it when run in a terminal without `--yes` |
 | `options` | `{}` | Extra settings for the tools, mainly for tests |
 
 ```python

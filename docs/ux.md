@@ -88,8 +88,8 @@ edit, new file and command, and shows what will happen:
 
 - A `plan` tool: the agent keeps a short checklist (to do / doing / done) that you see update live. The prompt asks
   for one when the task has several steps.
-- An `ask` tool, only when a person is there: the agent can ask one clear question and wait. When nobody is there the
-  tool is not offered, and the agent decides and says what it assumed.
+- An `ask` tool, only when a person is there: the agent can ask one clear question and wait. When nobody is there, or
+  with `--yes`, the tool is not offered, and the agent decides and says what it assumed.
 
 ## 5. Undo
 
