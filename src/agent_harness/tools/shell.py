@@ -93,13 +93,14 @@ def sandbox_program(root: Path) -> str | None:
 
 
 def _git_dirs(root: Path, limit: int = 200) -> list[Path]:
-    """The .git folders (or files) under root, the top one first. bwrap protects by mounting, so they must be listed."""
+    """The .git folders (or files) and the .harness folders under root, the top ones first. bwrap protects by mounting, so
+    they must be listed. A .harness that is a link is left out: bwrap cannot mount onto a link."""
     found: list[Path] = []
     for folder, dirs, files in os.walk(root):
         for name in [*dirs, *files]:
-            if name.casefold() == ".git":
+            if name.casefold() == ".git" or (name.casefold() == ".harness" and not (Path(folder) / name).is_symlink()):
                 found.append(Path(folder) / name)
-        dirs[:] = [d for d in dirs if d.casefold() != ".git" and d not in ("__pycache__", ".harness")]
+        dirs[:] = [d for d in dirs if d.casefold() not in (".git", ".harness") and d != "__pycache__"]
         if len(found) >= limit:
             break
     return found[:limit]
@@ -154,6 +155,7 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         ]
         # The records of other runs are not readable; the run's own folder (large tool results) is.
         rules.append(f"(deny file-read* (subpath {_q(cwd / '.harness' / 'runs')}))")
+        rules.append('(deny file-read* (regex #"/\\.[hH][aA][rR][nN][eE][sS][sS]/[rR][uU][nN][sS](/|$)"))')   # also of a project below this one
         if run_dir is not None:
             rules.append(f"(allow file-read* (subpath {_q(run_dir)}))")
         if not net:
@@ -175,20 +177,25 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         resolver = _resolver() if net else None
         if resolver is not None:
             argv += ["--ro-bind", str(resolver), str(resolver)]   # name lookups need this one file, not its folder
+        above = [p for p in _secret_paths(home) if p in cwd.parents]   # the project lies in one (~/.codex/worktrees/...): hide the rest of it
+        for p in above:
+            argv += ["--tmpfs", str(p)]
         argv += ["--ro-bind", str(cwd), str(cwd)]   # the workspace may lie under one of the folders just emptied
         for w in (*write_roots, tmp):
             argv += ["--bind", str(w), str(w)]
         for w in write_roots:
-            for g in [w / ".harness", *_git_dirs(w)]:
+            for g in dict.fromkeys([w / ".harness", *_git_dirs(w)]):
                 if g.exists():
                     argv += ["--ro-bind", str(g), str(g)]
+                if g.name.casefold() == ".harness" and (g / "runs").is_dir() and not (g / "runs").is_symlink():
+                    argv += ["--tmpfs", str(g / "runs")]   # records, also those of a project below this one
         # The records of other runs are not readable; the run's own folder (large tool results) is.
         if (cwd / ".harness" / "runs").is_dir():
             argv += ["--tmpfs", str(cwd / ".harness" / "runs")]
             if run_dir is not None and run_dir.is_dir():
                 argv += ["--ro-bind", str(run_dir), str(run_dir)]
         for p in _secret_paths(home):
-            if p.is_symlink():
+            if p.is_symlink() or p in above:
                 continue   # bwrap cannot mount onto a link; the link's target is in the list as well
             if p.is_dir():
                 argv += ["--tmpfs", str(p)]

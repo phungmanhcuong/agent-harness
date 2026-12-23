@@ -60,10 +60,8 @@ def outside_program(name: str, root: Path) -> str | None:
 def _protected(full: Path, root: Path) -> str:
     """The protected folder `full` is in, or "". Letter case is ignored: on a disk that ignores
     case (the macOS default) .GIT and .git are the same folder."""
-    if _inside(full, root):
-        first = full.relative_to(root).parts[:1]
-        if first and first[0].casefold() == ".harness":
-            return ".harness"
+    if _inside(full, root) and ".harness" in (x.casefold() for x in full.relative_to(root).parts):   # a project below this one has records too
+        return ".harness"
     # .git anywhere in the path, also in a write folder outside the workspace: a vendored repository
     # or a submodule has hooks and a config too.
     return ".git" if ".git" in (x.casefold() for x in full.parts) else ""
@@ -119,7 +117,7 @@ class Workspace:
         elif not _inside(full, self.root):
             raise Denied(f"outside the workspace: {path}")
         inner = full.relative_to(self.root).parts if _inside(full, self.root) else ()
-        if len(inner) > 1 and inner[0].casefold() == ".harness":   # any letter case: .HARNESS is .harness on a macOS disk
+        if ".harness" in (x.casefold() for x in inner[:-1]):   # at any depth; any letter case: .HARNESS is .harness on a macOS disk
             raise Denied(f"the records of other runs are not readable: {path}")
         return full
 

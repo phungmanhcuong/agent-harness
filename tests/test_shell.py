@@ -66,6 +66,18 @@ def test_cannot_write_into_git_or_the_run_folder(ctx: Context, ws: Path) -> None
     assert code != 0 and not (ws / ".harness" / "x").exists()
 
 
+@sandboxed
+def test_the_records_of_a_project_below_this_one_are_closed_for_commands(ctx: Context, ws: Path) -> None:
+    old = ws / "packages" / "a" / ".harness" / "runs" / "old"
+    old.mkdir(parents=True)
+    (old / "transcript.jsonl").write_text("SECRET-OF-AN-OLD-RUN")
+    code, out = run_command(ctx, "cat packages/a/.harness/runs/old/transcript.jsonl")
+    assert code != 0 and "SECRET" not in out
+    code, _ = run_command(ctx, "echo x > packages/a/.harness/x")
+    assert code != 0 and not (ws / "packages" / "a" / ".harness" / "x").exists()
+    assert run_command(ctx, "echo ok > packages/a/code.py && cat packages/a/code.py") == (0, "ok\n")
+
+
 @pytest.mark.skipif(sandbox_kind() != "sandbox-exec", reason="bwrap can only protect a folder that exists")
 def test_cannot_create_git_folder_on_macos(ctx: Context, ws: Path) -> None:
     code, _ = run_command(ctx, "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit")

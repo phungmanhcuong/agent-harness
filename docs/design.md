@@ -140,8 +140,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 2. **Paths.** Every path goes through `os.path.realpath` before it is compared with the allowed folders, so `..`
    and symbolic links cannot leave them. Reads are limited to the mode's read folders and writes to its write
    folders (the exact list per mode is under "The loop"). `.git/` and `.harness/` are never
-   written by the file tools, in any letter case (`.GIT` is `.git` on a macOS disk), and a `.git` folder is
-   protected at any depth (a vendored repository or a submodule has hooks too): a hook written into `.git/hooks`
+   written by the file tools, in any letter case (`.GIT` is `.git` on a macOS disk) and at any depth (a vendored
+   repository or a submodule has hooks too, a project below this one has records): a hook written into `.git/hooks`
    would run outside every rule. The records of other runs under `.harness/` cannot be read, by the file tools
    or by shell commands; a run can read its own folder there, which holds the large tool results. `edit` and `write` put the new content beside the file
    and move it into place, so a file is never left half written and a second name for the same content (a hard
