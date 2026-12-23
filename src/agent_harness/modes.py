@@ -11,7 +11,7 @@ from pathlib import Path
 from .lessons import redact
 from .tools import Context, Tool, fenced
 from .tools.files import EDIT_TOOL, LIST_TOOL, READ_TOOL, SEARCH_TOOL, WRITE_TOOL
-from .tools.shell import SHELL_TOOL, run_command
+from .tools.shell import CHECK_TIMEOUT, SHELL_TOOL, run_command
 from .tools.web import FETCH_TOOL, norm_url
 from .tools.web import SEARCH_TOOL as WEB_SEARCH_TOOL
 from .workspace import Denied
@@ -359,13 +359,14 @@ def _code_check(ctx: Context, answer: str) -> list[str]:
     command = ctx.options.get("check")
     if not command:
         return []
-    code, out = run_command(ctx, str(command), int(ctx.options.get("check_timeout", 600)))
+    limit = int(ctx.options.get("check_timeout", CHECK_TIMEOUT))
+    code, out = run_command(ctx, str(command), limit)
     out = redact(out)   # secrets out before the cut below: a cut can split one so that no pattern matches it
     ctx.options["check_output"] = out[-CHECK_TAIL:]
     ctx.options["check_code"] = code
     if code == 0:
         return []
-    what = "timed out" if code is None else f"ended with exit code {code}"
+    what = f"timed out after {limit} s" if code is None else f"ended with exit code {code}"
     return [f"The check command `{command}` {what}. Its output (last part) follows.\n" + fenced("command output", out[-CHECK_TAIL:].strip("\n"))]
 
 

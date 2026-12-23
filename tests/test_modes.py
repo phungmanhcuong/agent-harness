@@ -160,6 +160,12 @@ def test_code_check_that_never_passes(ws: Path) -> None:
     assert r.status == CHECK_FAILED and "FAILED-TEST-OUTPUT" in r.problems[0]
 
 
+def test_a_check_that_takes_too_long_says_how_long_it_may_take(ws: Path) -> None:
+    a, model = code(ws, [calls(call("check")), "Done."], check="sleep 5", check_rounds=0, unsafe_shell=True, options={"check_timeout": 1})
+    assert "The check command `sleep 5` timed out after 1 s." in a.run("q").problems[0]
+    assert "The check timed out after 1 s." in model.calls[1][1][-1].text
+
+
 def test_a_check_without_a_sandbox_is_refused_before_any_work(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agent_harness.tools.shell.sandbox_kind", lambda: "")
     a, model = code(ws, [calls(call("write", path="new.txt", content="x")), "Done."], check="true")

@@ -25,6 +25,7 @@ from . import SHELL, Context, Tool, ToolError, params
 
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
+CHECK_TIMEOUT = 600   # for the check command
 MAX_OUTPUT = 30_000
 # Variables with these words in the name are not passed to the command.
 SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "COOKIE", "SESSION", "DSN", "WEBHOOK")

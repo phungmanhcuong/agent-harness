@@ -91,6 +91,12 @@ def test_the_example_project_really_has_one_failing_test(tmp_path: Path) -> None
     assert run.returncode == 1 and "Ran 3 tests" in run.stderr and "failures=1" in run.stderr
 
 
+def test_the_reference_names_the_time_limit_of_the_check() -> None:
+    from agent_harness.tools.shell import CHECK_TIMEOUT
+    row = next(line for line in (ROOT / "docs" / "reference.md").read_text(encoding="utf-8").splitlines() if line.startswith("| `--check CMD` |"))
+    assert f"({CHECK_TIMEOUT} s)" in row
+
+
 def test_the_reference_names_every_option_and_setting() -> None:
     ref = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
     sub = next(a for a in parser()._actions if a.dest == "command")
