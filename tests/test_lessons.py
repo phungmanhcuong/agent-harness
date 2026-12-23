@@ -995,3 +995,11 @@ def test_lessons_that_are_known_already_or_off_are_told(ws: Path, monkeypatch: p
     assert [("Known already" in screen(ws, Model(explore_fix(ws)))) for _ in range(2)] == [False, True]
     monkeypatch.setenv("HARNESS_HOME", str(ws / ".h"))
     assert "Lessons are off for this run" in screen(ws, Model(["It is at src/app.py:4."]))
+
+
+def test_none_is_no_lesson_however_it_is_marked_but_can_begin_one(ws: Path) -> None:
+    for reply in ("Nothing here would help a later task.\n\nNONE", "**NONE**", "None."):
+        Agent(Model(explore_fix(ws), lesson=reply), ws, Config()).run("Where is parse_config?")
+        assert store_for(ws).all() == []
+    Agent(Model(explore_fix(ws), lesson="None is a valid result of parse_config."), ws, Config()).run("Where is parse_config?")
+    assert len(store_for(ws).all()) == 1

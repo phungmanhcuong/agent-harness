@@ -380,7 +380,7 @@ class Agent:
             self.transcript.event("lesson_failed", kind=ev["kind"], reason=str(e))
             return
         text = " ".join(reply.text.split())
-        if not text or text.upper().startswith("NONE"):
+        if not text or re.search(r"^\W*NONE\b|[.:!?]\W*NONE\W*$|^(?i:\W*none\W*)$", text):   # "**NONE**", or a sentence and then NONE; "None is ..." can be a lesson
             return
         reason = refuse_reason(text)
         if reason:
