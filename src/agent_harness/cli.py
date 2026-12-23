@@ -258,7 +258,7 @@ def lessons_command(action: str, lid: str, folder: Path) -> int:
         print(f"harness: {what} (project: {store.workspace}; `harness lessons list` shows its lessons)", file=sys.stderr)
         return 2
     if action == "show":
-        print(json.dumps(lesson, indent=2, ensure_ascii=False))
+        print(visible(json.dumps(lesson, indent=2, ensure_ascii=False)))   # its evidence is outside text
     elif action == "delete":
         store.delete(lid)
         print(f"{lid} deleted.")

@@ -1011,3 +1011,11 @@ def test_a_lesson_in_another_script_is_chosen_by_its_words(ws: Path) -> None:
     m = Model(["It is at src/app.py:4."])
     Agent(m, ws, Config()).run("Где живёт парсер настроек?")
     assert "Парсер" in m.systems[0]
+
+
+def test_show_writes_hidden_characters_out(ws: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_harness.cli import main
+    store_for(ws).add({"mode": "explore", "text": "T", "kind": "check_then_fixed", "trust": "outside", "evidence": {"problem": "a\u202eb"}})
+    assert main(["lessons", "show", "L1", "--dir", str(ws)]) == 0
+    out = capsys.readouterr().out
+    assert "\u202e" not in out and "U+202E" in out
