@@ -214,3 +214,8 @@ def test_pause_and_stop_show_at_once_that_they_were_received(live: WebPage) -> N
     body = _get(live, "/")[2].decode()
     assert '$("pause").onclick = () => wish("/pause", "pausing…");' in body and '$("stop").onclick = () => wish("/stop", "stopping…");' in body
     assert 'if (await post(path)) { sent("Received. It takes effect after the step in progress.");' in body
+
+
+def test_enter_sends_the_answer_to_the_agents_question(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert '$("answer").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) $("send-answer").click(); };' in body

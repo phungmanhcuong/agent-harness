@@ -421,6 +421,7 @@ $("send-answer").onclick = async () => {
   const ok = await post("/answer", {id: q.id, answer: $("answer").value});
   if (ok) $("answer").value = ""; else if (openQuestion === q) busy(["send-answer"], false);
 };
+$("answer").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) $("send-answer").click(); };   // composing: Enter then only picks a word
 $("send").onclick = async () => {
   const m = $("message").value.trim(); if (!m) return;
   const ok = await post("/message", {text: m});
