@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import re
 import signal
 import sys
@@ -184,7 +185,13 @@ def talking(agent: Agent, view: TerminalView, someone_there: bool) -> Iterator[N
     presses: list[float] = []
 
     def on_interrupt(signum: int, frame: Any) -> None:
-        interrupt(agent, presses, view.note)
+        if not (agent._pause_requested.is_set() or agent._stop_requested.is_set()):
+            presses.clear()   # the run went on after the last pause: this press is a first one again
+        try:
+            interrupt(agent, presses, view.note)
+        except KeyboardInterrupt:   # the third press. A normal exit would wait for the model calls of sub-agents
+            view.note(f"⏹  Quit. The run can go on later: harness resume {agent.run_dir}")
+            os._exit(130)
 
     try:
         old = signal.signal(signal.SIGINT, on_interrupt)
@@ -354,7 +361,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = go()
         finally:
             if live is not None:
-                time.sleep(1.5)    # let the page receive the end of the run
+                with contextlib.suppress(KeyboardInterrupt):   # the result is still to be printed
+                    time.sleep(1.5)    # let the page receive the end of the run
                 live.stop()
     except (ValueError, ModelError, OSError) as e:
         print(f"harness: {e}", file=sys.stderr)

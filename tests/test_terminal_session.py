@@ -162,3 +162,18 @@ def test_the_end_of_a_run_cannot_control_the_terminal(tmp_path: Path) -> None:
     assert s.finish() == 1 and "\x1b" not in s.out and "⟨ESC⟩[2JAll fine ⚠️, see" in s.out   # an emoji stays an emoji
     piped = subprocess.run([sys.executable, "-m", "agent_harness.cli", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     assert piped.stdout == "\x1b[2JAll fine ⚠️, see shop/cart.py:7\n"   # a script gets the exact text
+
+
+def test_a_third_ctrl_c_quits_at_once_and_the_run_can_be_resumed(tmp_path: Path) -> None:
+    parts = {"tool_calls": [{"name": "spawn", "args": {"task": "one"}}, {"name": "spawn", "args": {"task": "two"}}]}
+    ws, script = project(tmp_path, [parts, {"wait": 20, "text": "one"}, {"wait": 20, "text": "two"}])
+    s = Session(["explore", "q", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("sub-agent starts: two")
+    for said in ("Pausing after this step", "Stopping after this step", "Quit."):
+        time.sleep(0.3)
+        s.proc.send_signal(signal.SIGINT)
+        s.read_until(said)
+    run_dir = next((ws / ".harness" / "runs").iterdir())
+    assert s.finish(5) == 130 and f"harness resume {run_dir}" in s.out and "Traceback" not in s.out   # without waiting 20 s
+    script.write_text(json.dumps(["The discount is at shop/cart.py:7"]))
+    assert Session(["resume", str(run_dir), "--model", f"fake:{script}"], ROOT).finish() == 0

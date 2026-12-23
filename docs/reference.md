@@ -111,6 +111,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `model_error` | The model could not be reached, 3 times in a row | 1 |
 | `stopped` | A person asked it to stop (`harness say --stop`, or from the terminal) | 1 |
 | | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login, a `--check` that cannot start (its command is not found, or no sandbox works) | 2 |
+| | You quit with a third Ctrl-C. The run can be resumed | 130 |
 
 ## End checks
 

@@ -44,7 +44,8 @@ Every step appears as one short line while the agent works, in the terminal by d
 - **Type a message** and press Enter: it reaches the model before its next step. ("Use pytest, not unittest.") A
   message sent while the model writes its final answer is read too: the run goes on instead of ending.
 - **Ctrl-C** stops the command that is running, pauses after it, and the rest of that step waits. Then: press Enter
-  to continue, type a message (it is sent, and the run continues), or type `/stop`. Ctrl-C twice stops at once.
+  to continue, type a message (it is sent, and the run continues), or type `/stop`. Ctrl-C twice stops after the step
+  in progress, three times quits at once.
   A check stopped by Ctrl-C does not count as failed: it runs again when you continue.
 - **`/stop`** works at any moment, also while a question waits. A stop beats an answer that came with it.
 - **From another terminal or a script:** `harness say RUN_DIR "message"`, and `harness say RUN_DIR --stop`.
