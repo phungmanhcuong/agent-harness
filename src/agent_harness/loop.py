@@ -721,7 +721,9 @@ class Agent:
             try:
                 reply = self.model.complete(self.system(), list(self.messages), specs)
             except ModelError as e:   # a limit or an overload needs a moment
-                last = e.final or attempt == self.config.model_retries
+                if e.used is not None:
+                    self._count(e.used)
+                last = e.final or attempt == self.config.model_retries or self._total_tokens() >= self.config.max_tokens
                 wait = 0.0 if last else min(60.0, RETRY_WAIT * 4 ** attempt)
                 self.transcript.event("model_error", attempt=attempt + 1, error=str(e), wait=wait)
                 if last or not self._wait(wait):
@@ -1056,7 +1058,12 @@ class _Counted:
         self.agent = agent
 
     def complete(self, system: str, messages: Any, tools: Any) -> Reply:
-        reply = self.agent.model.complete(system, messages, tools)
+        try:
+            reply = self.agent.model.complete(system, messages, tools)
+        except ModelError as e:
+            if e.used is not None:
+                self.agent._count(e.used)
+            raise
         if not reply.input_tokens and not reply.output_tokens:
             reply = replace(reply, input_tokens=context.size(messages), output_tokens=context.tokens(reply.text))
         self.agent._count(reply)

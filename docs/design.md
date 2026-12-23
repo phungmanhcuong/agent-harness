@@ -246,7 +246,7 @@ results page, and the `find` argument of `web_fetch`, which returns the parts of
   the last attempt itself ended there.
 - **The summary request has a size limit too** (60% of the window): the task and the newest of the old
   messages go in, and a line says how many older ones did not fit.
-- **Time and cost** are counted per run, sub-agents and summaries included, and continue across a resume. The
+- **Time and cost** are counted per run, sub-agents, summaries and failed model calls included, and continue across a resume. The
   cost comes from the Claude Agent SDK, which prices each call at API rates.
 
 > [!NOTE]

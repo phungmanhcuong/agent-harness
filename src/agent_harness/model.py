@@ -12,11 +12,13 @@ from .messages import Message, Reply, ToolCall
 class ModelError(Exception):
     """The model call failed (no answer, or an answer that is not a valid reply).
 
-    final: the same call would fail again (no client installed, a request the API refuses), so there is no second try."""
+    final: the same call would fail again (no client installed, a request the API refuses), so there is no second try.
+    used: the tokens and the cost the failed call reported, if it did. They are paid for too."""
 
-    def __init__(self, message: str = "", final: bool = False) -> None:
+    def __init__(self, message: str = "", final: bool = False, used: Reply | None = None) -> None:
         super().__init__(message)
         self.final = final
+        self.used = used
 
 
 class Model(Protocol):

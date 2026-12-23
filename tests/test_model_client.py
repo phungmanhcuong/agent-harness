@@ -61,3 +61,32 @@ def test_the_conversation_is_sent_word_for_word(ws: Path, client: Callable[..., 
 def test_a_request_the_api_refuses_is_not_repeated(ws: Path, client: Callable[..., list[Any]], status: int | None, tries: int) -> None:
     seen = client(lambda n, prompt: [result(is_error=True, result="API Error", api_error_status=status)])
     assert Agent(ClaudeSDKModel(), ws, Config()).run("q").status == "model_error" and len(seen) == tries
+
+
+def failed(n: int = 0, prompt: str = "") -> list[Any]:
+    """Three wrong answers inside one call, as the real client reports them: an error result, and then an exception."""
+    m = result(None, 300_000, 6000, 0.9, is_error=True, subtype="error_max_turns", errors=["Reached maximum number of turns (3)"])
+    return [turn(100_000), turn(100_000), turn(100_000), m, sdk.ProcessError("Claude Code returned an error result", exit_code=1)]
+
+
+def test_tokens_and_cost_of_failed_calls_are_counted(ws: Path, client: Callable[..., list[Any]]) -> None:
+    client(lambda n, prompt: failed() if n < 2 else [turn(1000), result(GOOD)])
+    r = Agent(ClaudeSDKModel(), ws, Config()).run("q")
+    assert (r.status, r.usage.input_tokens, round(r.usage.cost_usd, 2)) == ("done", 601_000, 1.81)
+
+
+def test_an_answer_in_the_wrong_form_is_counted_too(ws: Path, client: Callable[..., list[Any]]) -> None:
+    client(lambda n, prompt: [result(None, 100_000, result="Just text.")] if n == 0 else [result(GOOD)])
+    r = Agent(ClaudeSDKModel(), ws, Config()).run("q")
+    assert r.status == "done" and r.usage.input_tokens == 101_000
+
+
+def test_the_token_limit_also_ends_calls_that_fail(ws: Path, client: Callable[..., list[Any]]) -> None:
+    seen = client(failed)
+    r = Agent(ClaudeSDKModel(), ws, Config(max_tokens=500_000)).run("q")
+    assert not r.ok and len(seen) == 2 and r.usage.tokens == 612_000
+
+
+def test_an_answer_that_arrived_is_used_although_the_client_ends_badly(ws: Path, client: Callable[..., list[Any]]) -> None:
+    seen = client(lambda n, prompt: [turn(1000), result(GOOD), sdk.ProcessError("Command failed", exit_code=143)])
+    assert Agent(ClaudeSDKModel(), ws, Config()).run("q").status == "done" and len(seen) == 1

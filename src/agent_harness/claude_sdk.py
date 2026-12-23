@@ -12,6 +12,7 @@ import json
 import os
 import tempfile
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from .messages import Message, Reply, ToolCall
@@ -144,24 +145,33 @@ class ClaudeSDKModel:
                         answered = m.model
                     if isinstance(m, ResultMessage):
                         result = m
+            except Exception:
+                if result is None:   # the SDK also raises after a result that says what failed: that result is used below
+                    raise
             finally:
                 close = getattr(stream, "aclose", None)
                 if close is not None:
                     await close()
         if result is None:
             raise ModelError("the SDK returned no result message")
-        if result.is_error:
-            raise ModelError(f"the model call failed: {result.subtype} {(result.result or '')[:300]}", final=is_final(result))
-        data = result.structured_output
-        if data is None and result.result:
-            try:
-                data = json.loads(result.result)
-            except json.JSONDecodeError as e:
-                raise ModelError(f"the answer is not JSON: {result.result[:200]}") from e
-        reply = parse(data)
         inp, out = usage_tokens(result.usage)
         # The SDK prices the call at API rates. On a Claude Code subscription that is an estimate, not a bill.
         cost = result.total_cost_usd if isinstance(result.total_cost_usd, (int, float)) and result.total_cost_usd >= 0 else 0.0
         if not answered and isinstance(getattr(result, "model_usage", None), dict) and result.model_usage:
             answered = ",".join(sorted(result.model_usage))
-        return Reply(reply.text, reply.tool_calls, inp, out, float(cost), answered)
+        used = Reply("", (), inp, out, float(cost), answered)
+        if result.is_error:
+            said = "; ".join(result.errors or []) or result.result or result.subtype
+            raise ModelError(f"the model call failed: {said[:300]}", final=is_final(result), used=used)
+        data = result.structured_output
+        try:
+            if data is None and result.result:
+                try:
+                    data = json.loads(result.result)
+                except json.JSONDecodeError as e:
+                    raise ModelError(f"the answer is not JSON: {result.result[:200]}") from e
+            reply = parse(data)
+        except ModelError as e:
+            e.used = used
+            raise
+        return replace(used, text=reply.text, tool_calls=reply.tool_calls)
