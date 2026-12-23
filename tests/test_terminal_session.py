@@ -197,3 +197,17 @@ def test_yes_asks_nothing_at_all(tmp_path: Path) -> None:
     ws, script = project(tmp_path, [ask, READ, EDIT, "Fixed shop/cart.py:7"])
     s = Session(["code", "fix the discount", "--dir", str(ws), "--yes", "--model", f"fake:{script}"], ROOT)
     assert s.finish(8) == 0 and "The agent asks" not in s.out
+
+
+def test_a_command_approved_after_ctrl_c_runs_to_its_end(tmp_path: Path) -> None:
+    command = {"tool_calls": [{"name": "shell", "args": {"command": "echo one >> made.txt; sleep 1; echo two >> made.txt"}}]}
+    ws, script = project(tmp_path, [command, "Done."])
+    s = Session(["code", "make it", "--dir", str(ws), "--unsafe-shell", "--model", f"fake:{script}"], ROOT)
+    s.read_until("do not ask again for this same command")
+    time.sleep(1)
+    s.proc.send_signal(signal.SIGINT)
+    s.read_until("Pausing after this step")
+    s.type("y\n")
+    s.read_until("⏸  Paused.")
+    s.type("\n")
+    assert s.finish() == 0 and (ws / "made.txt").read_text() == "one\ntwo\n"

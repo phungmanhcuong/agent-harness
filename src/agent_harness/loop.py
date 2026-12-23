@@ -988,6 +988,7 @@ class Agent:
                 time.sleep(0.1)
         finally:
             self.pending = None
+        self.ctx.cancel.clear()   # a Ctrl-C while the question was open is a pause: it must not kill the command approved after it
         choice, reason = str(answer.get("answer", "")), " ".join(str(answer.get("reason") or "").split())[:500]
         self.transcript.event("approval", id=tc.id, answer=choice, reason=reason)
         if choice == "yes":
