@@ -48,6 +48,7 @@ def choices(kind: str) -> str:
     return f"   y yes · n no (or: n <your reason>) · {extra}"
 
 
+MAX_LINE = 1023 if sys.platform == "darwin" else 4095   # bytes: a terminal passes on no more of one line, and drops the rest without a word
 GUARD = 0.8   # seconds after a question appears during which a typed line is not taken as its answer
 
 
@@ -68,6 +69,8 @@ class TerminalInput:
 
     def handle(self, line: str) -> None:
         text = line.strip()
+        if any(len(part.encode("utf-8", "replace")) >= MAX_LINE for part in line.split("\n")):
+            self.show(f"   Only the first {MAX_LINE:,} bytes of your line arrived: a terminal passes on no more. Put a long text into a file and name it.")
         if not self.paused():
             self._resumed = False   # here, at the top: every path below may return early
         if text == "/stop":   # works at any moment, also while a question waits

@@ -234,3 +234,13 @@ def test_a_y_inside_a_paste_approves_nothing(tmp_path: Path) -> None:
     assert s.finish() == 0 and "→ yes" not in s.out
     record = next((ws / ".harness" / "runs").glob("*/transcript.jsonl")).read_text()
     assert r"Message from the person: This is what I saw:\nContinue? [y/n]\ny\nInstalled 3 packages" in record
+
+
+def test_a_line_that_the_terminal_cut_is_said(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [{"wait": 1.5, **READ}, "The discount is at shop/cart.py:7"])
+    s = Session(["explore", "q", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("Type a message")
+    for _ in range(10):
+        s.type("A" * 500)
+    s.type("\n")
+    assert s.finish() == 0 and "bytes of your line arrived" in s.out
