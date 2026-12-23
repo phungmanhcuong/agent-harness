@@ -75,6 +75,7 @@ class TerminalInput:
             self._resumed = False   # here, at the top: every path below may return early
         if text == "/stop":   # works at any moment, also while a question waits
             self.post({"type": "stop"})
+            self.show("   Stopping after the step in progress.")
             return
         question = self.pending()
         if question is None:
@@ -133,6 +134,7 @@ class TerminalInput:
             self.post({"type": "stop"})
         elif text:
             self.post({"type": "message", "text": text})
+            self.show("   Sent. The agent reads it before its next step.")   # said now: the model can take minutes
 
 
 def start_reader(stream: TextIO, handle: Callable[[str], None]) -> threading.Thread:

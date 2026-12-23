@@ -193,3 +193,11 @@ def test_lines_are_read_also_where_the_system_cannot_tell_a_paste(monkeypatch: p
     t = start_reader(Terminal("one\ntwo\n"), got.append)
     t.join(5)
     assert got == texts and not t.is_alive()
+
+
+def test_a_typed_message_or_stop_is_confirmed_at_once() -> None:
+    said: list[str] = []
+    box = TerminalInput(lambda entry: None, lambda: None, lambda: False, said.append)
+    box.handle("use pytest")
+    box.handle("/stop")
+    assert [s.strip() for s in said] == ["Sent. The agent reads it before its next step.", "Stopping after the step in progress."]
