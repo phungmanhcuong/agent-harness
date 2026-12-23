@@ -35,8 +35,13 @@ def request(web: WebPage, method: str, path: str, body: Any = None, headers: dic
     h = {"Host": host or f"127.0.0.1:{web.port}"}
     h.update(headers or {})
     data = json.dumps(body).encode() if isinstance(body, dict) else body
-    conn.request(method, path, body=data, headers=h)
-    r = conn.getresponse()
+    try:
+        conn.request(method, path, body=data, headers=h)
+        r = conn.getresponse()
+    except ConnectionError:   # a refused request is not read, and closing it then can reset the connection: once more
+        conn.close()
+        conn.request(method, path, body=data, headers=h)
+        r = conn.getresponse()
     out = (r.status, {k.lower(): v for k, v in r.getheaders()}, r.read())
     conn.close()
     return out
