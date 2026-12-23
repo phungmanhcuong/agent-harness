@@ -361,7 +361,8 @@ class Agent:
         return redact(answer)[:600]
 
     def _write_lesson(self, store: LessonStore, ev: dict[str, str]) -> None:
-        problem, fix = redact(ev["problem"])[:1000], redact(ev["fix"])[:1500]
+        problem, fix = redact(ev["problem"]), redact(ev["fix"])[:1500]
+        problem = problem[:1000] if ev["kind"] == "person" else problem[-2000:]   # a check says what is wrong at the end of its output
         # Only lessons a person stands behind are shown to the writer: an unapproved lesson built on outside text must
         # not shape a new one.
         existing = [x["text"] for x in store.all() if x["mode"] == self.mode.name

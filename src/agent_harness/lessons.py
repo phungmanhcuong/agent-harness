@@ -152,8 +152,16 @@ def paths_in(text: str) -> list[str]:
 SKIP_DIRS = frozenset({".git", ".harness", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox"})
 
 
+# The lines the harness puts around a check's output (that a check timed out is worth reading, so that line stays).
+_AROUND = re.compile(r"(?m)^(?:ERROR: )?(?:The check .*exit code .*|--- (?:end of )?command output .*)$")
+
+
 def problem_of(lesson: dict[str, Any]) -> str:
-    return " ".join(str((lesson.get("evidence") or {}).get("problem", "")).split())[:200]
+    """The evidence in a few words: the start of what the person said, or the end of what the check printed."""
+    text = str((lesson.get("evidence") or {}).get("problem", ""))
+    if lesson.get("kind") == "person":
+        return " ".join(text.split())[:200]
+    return " ".join(_AROUND.sub("", text).split())[-200:]
 
 
 def evidence_for_prompt(lesson: dict[str, Any]) -> str:

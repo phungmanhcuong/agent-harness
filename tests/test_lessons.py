@@ -917,3 +917,17 @@ def test_a_line_that_cannot_be_read_is_skipped_and_kept(ws: Path) -> None:
     assert [(x["id"], x["done"]) for x in store.all()] == [("L1", 1)]
     assert bad in store.path.read_bytes()                                   # ... and erases nothing a person may still repair
     assert store.add({"mode": "explore", "text": "B"}) == "L5"              # nor gives its id away
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+@pytest.mark.parametrize("fails", ["the agent's own check", "the end check"])
+def test_the_writer_and_the_list_get_the_end_of_a_long_check_output(ws: Path, fails: str, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_harness.cli import main
+    (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
+    (ws / "verify.py").write_text("import sys\nsys.path.insert(0, 'src')\nimport money\nfor i in range(60):\n    print(f'case {i} is fine')\n"
+                                  "assert money.fee() == 500, 'the fee must be whole cents'\n")
+    first = "Done: src/money.py:2" if fails == "the end check" else calls(call("check"))
+    m = Model([first, calls(call("read", path="src/money.py")), calls(call("edit", path="src/money.py", old="4.99", new="500")), "Done: src/money.py:2"])
+    assert Agent(m, ws, Config(mode="code", check="python3 verify.py")).run("Raise the fee.").status == DONE
+    assert "the fee must be whole cents" in m.writer_calls[0][0].text
+    assert main(["lessons", "list", "--dir", str(ws)]) == 0 and "the fee must be whole cents" in capsys.readouterr().out
