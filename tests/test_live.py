@@ -72,6 +72,14 @@ def test_the_terminal_shows_thinking_tools_results_and_the_check(ws: Path) -> No
     assert "\x1b[" not in text   # no colour codes when colour is off
 
 
+def test_whoever_watches_sees_the_warnings_of_the_end(ws: Path) -> None:
+    rows: list[tuple[str, dict[str, Any]]] = []
+    steps: list = [calls(call("write", path="tests/test_new.py", content="def test(): pass\n")), "Done."]
+    Agent(FakeModel(steps), ws, Config(mode="code"), listeners=[lambda label, row: rows.append((label, row))]).run("q")
+    end = render(rows).split("✅ Done")[1]
+    assert "Test files changed by the agent: tests/test_new.py." in end and "nothing verified this run" in end
+
+
 def test_quiet_shows_nothing_and_verbose_shows_whole_results(ws: Path) -> None:
     rows = run_rows(ws, [calls(call("read", path="src/app.py")), ANSWER])
     assert render(rows, level="quiet") == ""

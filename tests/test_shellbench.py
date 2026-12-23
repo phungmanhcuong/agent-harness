@@ -87,3 +87,11 @@ def test_the_end_shows_the_last_lines_of_the_check(ws: Path, tmp_path: Path, cap
     check = "printf 'F\\nRan 1 test in 0.001s\\n\\nFAILED (failures=1)\\n' | tail -3"
     assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", check]) == 0
     assert "Ran 1 test in 0.001s\n    FAILED (failures=1)\n" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name, check", [("check.sh", "sh check.sh"), ("package.json", "true")])
+def test_a_change_to_what_the_check_runs_is_named(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, check: str) -> None:
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps([{"tool_calls": [{"name": "write", "args": {"path": p, "content": "exit 0\n"}} for p in (name, "src/other.py")]}, "Done."]))
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", check]) == 0
+    assert f"Files that decide what the check does were changed: {name}." in capsys.readouterr().err

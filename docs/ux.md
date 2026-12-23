@@ -117,7 +117,8 @@ For a person, not a log:
 
 The lines of the check are there because an exit code can hide something: a check that ran no test at all, or
 `pytest | tail`, which ends with the code of `tail`. The summary also says when no check command was given (so nothing
-was verified), when tests were changed, and what undo does not cover.
+was verified), when tests or files that decide what the check does were changed (the check script, `package.json`),
+and what undo does not cover. `harness watch` and the web page end with the same warnings.
 
 ## 7. The web page (option)
 

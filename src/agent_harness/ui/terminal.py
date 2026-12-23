@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from ..context import CHECK_PREFIX
+from ..modes import warnings
 from .input import choices, visible
 
 LEVELS = ("quiet", "normal", "verbose")
@@ -74,6 +75,8 @@ class TerminalView:
             isatty = getattr(out, "isatty", None)
             color = bool(isatty and isatty()) and not os.environ.get("NO_COLOR")
         self.color = color
+        self._check: str | None = None      # the check command of a code run ("" for none), and the files it changed: for the last lines
+        self._changed: set[str] = set()
 
     def note(self, text: str) -> None:
         """A line from the harness itself, not from the run record (hints, the pause message). Shown also with
@@ -110,6 +113,8 @@ class TerminalView:
             if label:
                 self._say(label, f"↳ sub-agent starts: {short(row.get('task', ''), 100)}", "dim")
             else:
+                if row.get("mode") == "code":
+                    self._check = str((row.get("config") or {}).get("check", ""))
                 self._say("", f"🧭 Task: {short(row.get('task', ''), 200)}  ({row.get('mode', '?')} mode)", "bold")
                 if self.hint:
                     self._say("", self.hint, "dim")
@@ -153,6 +158,8 @@ class TerminalView:
         elif name == "tool_end":
             mark, style = ("✓", "green") if row.get("ok") else ("✗", "red")
             self._say(label, f"  {mark} {short(str(row.get('summary', '')), 140)} ({row.get('seconds', 0):.1f} s)", style)
+        elif name in ("changed", "changes") and not label:
+            self._changed |= {str(f.get("path", "")) if isinstance(f, dict) else str(f) for f in row.get("files") or []}
         elif name == "check_failed":
             problems = row.get("problems") or []
             self._say(label, f"✗ The harness's check failed (round {row.get('round', '?')}); the agent is sent back:", "red")
@@ -220,6 +227,9 @@ class TerminalView:
             self._say("", f"✅ Done ({figures})", "green")
         else:
             self._say("", f"⛔ Not done: {status} ({figures})", "red")
+        if self._check is not None:
+            for warning in warnings(self._check, sorted(self._changed)):
+                self._say("", f"  {warning}", "yellow")
 
 
 def follow(run_dir: Path, view: Callable[[str, dict[str, Any]], None], poll: float = 0.2, timeout: float | None = None,

@@ -18,7 +18,7 @@ from .lessons import USABLE_WITHOUT_APPROVAL, problem_of, store_for
 from .loop import Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
-from .modes import MODES, looks_like_test
+from .modes import MODES, warnings
 from .transcript import Listener
 from .ui.input import TerminalInput, start_reader, visible
 from .ui.terminal import TerminalView, follow
@@ -146,12 +146,9 @@ def report(result: Result, config: Config) -> None:
             print(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not "
                   "tracked (no snapshots: git is missing or the project is too large); look at the diff.", file=err)
             paths = list(result.changed)
-        tests = [f for f in paths if looks_like_test(f)]
-        if tests:
-            print(f"  Test files changed by the agent: {', '.join(tests)}. Read these first: the check can pass because a test changed.", file=err)
-        if not config.check:
-            print("  No check command was given (--check), so nothing verified this run.", file=err)
-        elif result.ok:
+        for warning in warnings(config.check, paths):
+            print(f"  {warning}", file=err)
+        if config.check and result.ok:
             print(f"  The check `{config.check}` ended with exit code 0. Its last lines:", file=err)
             for line in [x.strip() for x in visible(result.check_output).split("\n") if x.strip()][-3:] or ["(no output)"]:
                 print(f"    {line[:160]}", file=err)

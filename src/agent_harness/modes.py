@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -115,6 +116,33 @@ def looks_like_test(path: str) -> bool:
     command can pass because a test was changed, not because the code was fixed."""
     parts = path.replace("\\", "/").split("/")
     return bool(_TEST_NAME.match(parts[-1])) or any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1])
+
+
+# Test tools read from these what to run, whatever the check command is.
+_SETTINGS = re.compile(r"^(?:(?:GNU)?[Mm]akefile|package\.json|pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|noxfile\.py|Cargo\.toml|pom\.xml"
+                       r"|build\.gradle(?:\.kts)?|(?:jest|vitest)\.config\.\w+)$")
+
+
+def steers_the_check(path: str, check: str) -> bool:
+    """Does this file decide what the check does? It holds the settings of a test tool, or the check command runs it by its
+    path (sh check.sh) or as a module (unittest.py for `python -m unittest`, which would then run instead of the real one)."""
+    named = {os.path.normpath(word) for word in re.split(r"[\s;&|<>()'\"=]+", check) if word}
+    module = path.removesuffix(".py").replace("/", ".")
+    return bool(check) and (bool(_SETTINGS.match(path.rsplit("/", 1)[-1])) or path in named or path.rsplit("/", 1)[-1] in named or (path.endswith(".py") and module in named and "-m" in named))
+
+
+def warnings(check: str, paths: list[str]) -> list[str]:
+    """What a person should know at the end of a code run, wherever it is shown."""
+    out = []
+    tests = [p for p in paths if looks_like_test(p)]
+    if tests:
+        out.append(f"Test files changed by the agent: {', '.join(tests)}. Read these first: the check can pass because a test changed.")
+    steering = [p for p in paths if p not in tests and steers_the_check(p, check)]
+    if steering:
+        out.append(f"Files that decide what the check does were changed: {', '.join(steering)}. Read these first: the check can pass because of that.")
+    if not check:
+        out.append("No check command was given (--check), so nothing verified this run.")
+    return out
 
 
 def references(text: str) -> list[tuple[str, int]]:
