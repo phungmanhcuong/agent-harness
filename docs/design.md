@@ -175,7 +175,8 @@ Rules are enforced in code at three levels. None of them depends on the model ob
   `terraform` and `az`, and others) is blocked; a secret stored elsewhere is not. A command that needs such a login
   does not find it, also with `--net`.
 - On Linux, `bwrap` protects by mounting, so it can protect only the `.git` folders that exist when the command
-  starts (at any depth): a command can create a new one, in a workspace without one or in a new sub-folder. On
+  starts (at any depth), and at most 200 of them (`.harness` folders count too): a command can create a new one, in a
+  workspace without one or in a new sub-folder. On
   macOS the rule is on the name, so that is not possible there. On Linux a command can also rename the folder
   above a protected `.git` and put a new one in its place. The file tools refuse `.git/` on both.
 - On Linux the command gets empty `/tmp`, `/var/tmp` and `/run` folders of its own. Builds can write to `/tmp`,
