@@ -223,3 +223,9 @@ def test_enter_sends_the_answer_to_the_agents_question(live: WebPage) -> None:
 
 def test_the_button_for_all_edits_says_that_it_covers_new_files(live: WebPage) -> None:
     assert '"Yes to all edits and new files in this run"' in _get(live, "/")[2].decode()   # as the terminal does
+
+
+def test_a_long_task_or_address_does_not_push_the_cards_away(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert "-webkit-line-clamp:3;overflow:hidden}" in body.split("#task{")[1].split("\n")[0]      # three lines of the task, the rest as its title
+    assert "#task,#plan,#question-text{overflow-wrap:anywhere}" in body                          # a long word breaks: the page is never wider than the window

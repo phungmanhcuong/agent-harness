@@ -295,7 +295,8 @@ PAGE = """<!doctype html>
 @media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--dim:#9198a1;--line:#3d444d;--card:#151b23;--blue:#4493f8;--green:#3fb950;--red:#f85149;--yellow:#d29922}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 -apple-system,Segoe UI,Helvetica,Arial,sans-serif}
 header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-h1{font-size:17px;margin:0}#task{color:var(--dim);flex:1;min-width:200px}
+h1{font-size:17px;margin:0}#task{color:var(--dim);flex:1;min-width:200px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+#task,#plan,#question-text{overflow-wrap:anywhere}
 .pill{border-radius:999px;padding:2px 10px;font-size:13px;border:1px solid var(--line)}
 main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16px;max-width:1200px;margin:0 auto}
 @media (max-width:800px){main{grid-template-columns:1fr}}
@@ -358,7 +359,7 @@ function handle(ev) {
     over = false; openApproval = openQuestion = null; for (const id of ["approval", "question", "result", "resume"]) $(id).classList.add("hidden");
     $("pause").classList.remove("hidden"); busy(["send", "pause", "resume", "stop", "message"], false); $("message").placeholder = talk; setStatus("working");
   }
-  if (row.type === "start" && !row.label) { text($("task"), row.task + "  (" + row.mode + " mode)"); setStatus("working"); }
+  if (row.type === "start" && !row.label) { text($("task"), row.task + "  (" + row.mode + " mode)"); $("task").title = row.task; setStatus("working"); }
   if (row.name === "plan") {
     const marks = {done: "✓", doing: "▶", todo: "○"}; const box = $("plan"); box.textContent = ""; box.className = "";
     for (const item of row.items) { const d = document.createElement("div"); d.textContent = (marks[item.status] || "○") + " " + item.text; box.appendChild(d); }
