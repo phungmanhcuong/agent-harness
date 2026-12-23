@@ -42,6 +42,15 @@ def test_check_that_keeps_failing_ends_as_check_failed(ws: Path) -> None:
     assert r.status == CHECK_FAILED and not r.ok and "no path:line" in r.problems[0] and r.usage.model_calls == 4
 
 
+@pytest.mark.parametrize("odd", ["src/secret.py:1", "src/app.py:" + "9" * 5000], ids=["a file nobody may read", "5,000 digits"])
+def test_an_answer_that_breaks_the_end_check_is_sent_back(ws: Path, odd: str) -> None:
+    (ws / "src" / "secret.py").write_text("x = 1\n")
+    (ws / "src" / "secret.py").chmod(0o200)
+    a, model = agent(ws, [f"See {odd}.", ANSWER])
+    assert a.run("q").status == DONE
+    assert "The end check could not run" in model.calls[1][1][-1].text
+
+
 def test_a_tool_that_the_mode_does_not_have_is_refused(ws: Path) -> None:
     a, model = agent(ws, [calls(call("edit", path="src/app.py", old="os", new="sys"), call("shell", command="rm -rf src"),
                                 call("write", path="x.txt", content="x")), ANSWER])

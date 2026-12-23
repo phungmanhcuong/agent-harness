@@ -22,7 +22,7 @@ from .lessons import USABLE_WITHOUT_APPROVAL, WRITER_SYSTEM, LessonStore, eviden
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode, looks_like_test
-from .tools import ASK, CHECK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params
+from .tools import ASK, CHECK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params, shell
 from .tools.check import CHECK_TOOL
 from .tools.plan import PLAN_TOOL
 from .tools.web import load_page
@@ -418,6 +418,7 @@ class Agent:
     def run(self, task: str) -> Result:
         if not task.strip():
             raise ValueError("the task is empty")
+        self._check_can_run()
         cfg = {k: v for k, v in asdict(self.config).items() if k != "options"}
         self.transcript.start(self.mode.name, task, cfg)
         self._task = task
@@ -425,6 +426,12 @@ class Agent:
         self._snapshot_files("start")
         self._add(Message("user", task))
         return self._loop()
+
+    def _check_can_run(self) -> None:
+        """Say at once that the check command cannot run here, not after all the work."""
+        if self.config.check and self.mode.name == "code" and not self.config.unsafe_shell and not shell.sandbox_kind():
+            raise ValueError("the check command needs a sandbox, and none works on this system (on Linux install bubblewrap, the program bwrap). "
+                             "Nothing was started. With --unsafe-shell commands run without a sandbox.")
 
     @classmethod
     def resume(cls, model: Model, run_dir: Path | str, listeners: list[Listener] | None = None, **changes: Any) -> Agent:
@@ -513,6 +520,7 @@ class Agent:
             raise ValueError("this run already finished with status done; start a new run instead")
         if not self.messages:
             raise ValueError("the transcript has no message to continue from")
+        self._check_can_run()
         # Tool calls that were asked for but have no result were cut off. They are not run again:
         # the harness cannot know how far a command or an edit got.
         answered = {m.tool_call_id for m in self.messages if m.role == "tool"}
@@ -811,7 +819,10 @@ class Agent:
             return [] if answer.strip() else ["The answer is empty."]
         if not answer.strip():
             return ["The answer is empty."]
-        return self.mode.end_check(self.ctx, answer)
+        try:
+            return self.mode.end_check(self.ctx, answer)
+        except (ToolError, OSError, ValueError) as e:   # a file that cannot be read, say: never lose the run in its last step
+            return [f"The end check could not run: {e}"]
 
     def _log_fetched(self) -> None:
         new = self.ctx.fetched - self._logged_fetched

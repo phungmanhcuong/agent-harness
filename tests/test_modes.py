@@ -160,6 +160,14 @@ def test_code_check_that_never_passes(ws: Path) -> None:
     assert r.status == CHECK_FAILED and "FAILED-TEST-OUTPUT" in r.problems[0]
 
 
+def test_a_check_without_a_sandbox_is_refused_before_any_work(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_harness.tools.shell.sandbox_kind", lambda: "")
+    a, model = code(ws, [calls(call("write", path="new.txt", content="x")), "Done."], check="true")
+    with pytest.raises(ValueError, match="bwrap"):
+        a.run("q")
+    assert model.calls == [] and not (ws / "new.txt").exists()
+
+
 @sandboxed
 def test_code_mode_shell_cannot_leave_the_workspace(ws: Path) -> None:
     target = Path.home() / f".agent-harness-test-{os.getpid()}"   # the home folder is the real one inside both sandboxes

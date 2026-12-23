@@ -109,7 +109,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `stuck` | The same tool call returned the same result 5 times, with no new change to a file in between | 1 |
 | `model_error` | The model could not be reached, 3 times in a row | 1 |
 | `stopped` | A person asked it to stop (`harness say --stop`, or from the terminal) | 1 |
-| | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login | 2 |
+| | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login, a `--check` without a working sandbox | 2 |
 
 ## End checks
 

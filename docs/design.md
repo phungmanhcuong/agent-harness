@@ -163,7 +163,7 @@ Rules are enforced in code at three levels. None of them depends on the model ob
    that without this rule it could stop any of the user's programs. It also forbids storing preferences through the system's preference
    service, which a second test showed to be a way to write outside the write folders. On Linux the command gets its own session and process list, so it
    cannot type into the caller's terminal or read the harness's environment from `/proc`. Without a working sandbox the
-   shell tool refuses to run; `--unsafe-shell` turns that off on purpose. 8 of the 10 surveyed coding harnesses
+   shell tool refuses to run, and a run with `--check` does not start; `--unsafe-shell` turns that off on purpose. 8 of the 10 surveyed coding harnesses
    have no sandbox on the host and rely on asking the user or on matching the command text.
 
 ### Known limits of these rules
