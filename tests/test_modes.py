@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,19 @@ def test_a_research_run_says_where_its_report_is(ws: Path, tmp_path: Path, capsy
     script.write_text(json.dumps([{"tool_calls": [{"name": "write", "args": {"path": "reports/now-research/report.md", "content": "I think it is 42."}}]}, *["Done."] * 4]))
     assert main(["research", "q", "--dir", str(ws), "--model", f"fake:{script}"]) == 1
     assert f"Report: {ws.resolve() / 'reports' / 'now-research' / 'report.md'} (it has not passed the check)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("on_page, copied", [
+    ("The deploy&shy;ment takes five minutes on a normal day.", "The deployment takes five minutes on a normal day."),
+    (unicodedata.normalize("NFD", "Hà Nội là thủ đô của Việt Nam."), "Hà Nội là thủ đô của Việt Nam."),   # the page writes the accents apart
+    ("At \u22125 degrees the state\u2011of\u2011the\u2011art pump stops\u2026", "At -5 degrees the state-of-the-art pump stops..."),
+])
+def test_a_sentence_copied_as_a_reader_sees_it_can_be_quoted(ws: Path, site: str, on_page: str, copied: str) -> None:
+    conftest.PAGES["/paper"] = (200, "text/html; charset=utf-8", f"<p>{on_page}</p>", {})
+    a, _ = research(ws, [calls(call("web_fetch", url=site + "/paper")), calls(call("write", path="out/report.md", content=f'> "{copied}" ({site}/paper)\n')),
+                         *["Done."] * 4])
+    r = a.run("q")
+    assert (r.status, r.problems) == (DONE, [])
 
 
 def test_research_without_a_report_or_without_sources_fails(ws: Path) -> None:

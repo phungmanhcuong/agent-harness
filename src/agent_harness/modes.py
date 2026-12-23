@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -247,13 +248,15 @@ def count_lines(path: Path) -> int:
 
 
 _LINK_MARK = re.compile(r" ?<https?://[^>\s]*>")   # with the space that page_text puts before it
-_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " ", "|": " "})
+_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
+                       "\u2026": "...", "\u00a0": " ", "|": " ",
+                       "\u00ad": "", "\u200b": "", "\u200c": "", "\u200d": "", "\u2060": "", "\ufeff": ""})   # these show as nothing
 
 
 def fold(text: str) -> str:
     """Text as it is compared for the quote check: no link marks, no markdown emphasis, no bars between
-    table cells, one kind of quotation mark and dash, lower case, single spaces."""
-    text = _LINK_MARK.sub("", text).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
+    table cells, no invisible marks, one kind of quotation mark, dash and accent, lower case, single spaces."""
+    text = unicodedata.normalize("NFC", _LINK_MARK.sub("", text)).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
