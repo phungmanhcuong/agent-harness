@@ -33,7 +33,10 @@ SECRET_PREFIXES = ("AWS_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_", "OPENAI_",
 # Read access to these is denied inside the sandbox (best effort; the home folder as a whole stays readable).
 SECRET_PATHS = (".ssh", ".aws", ".gnupg", ".netrc", ".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile",
                 ".profile", ".config/gh", ".config/gcloud", ".claude", ".claude.json", ".docker/config.json",
-                ".npmrc", ".pypirc", ".kube", ".git-credentials", "Library/Keychains", "Library/Cookies")
+                ".npmrc", ".pypirc", ".kube", ".git-credentials", "Library/Keychains", "Library/Cookies",
+                ".config/git/credentials", ".azure", ".terraform.d/credentials.tfrc.json", ".cargo/credentials.toml", ".cargo/credentials",
+                ".pgpass", ".codex", ".gemini", ".cache/huggingface/token", ".cache/huggingface/stored_tokens",
+                ".local/share/uv/credentials", ".config/containers/auth.json")
 
 
 _URL_WITH_PASSWORD = re.compile(r"://[^/@\s]+@")   # user:password@ or token@ before the host
@@ -195,8 +198,8 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
             if run_dir is not None and run_dir.is_dir():
                 argv += ["--ro-bind", str(run_dir), str(run_dir)]
         for p in _secret_paths(home):
-            if p.is_symlink() or p in above:
-                continue   # bwrap cannot mount onto a link; the link's target is in the list as well
+            if os.path.realpath(p) != str(p) or p in above:
+                continue   # bwrap cannot mount onto or below a link; the real path is in the list as well
             if p.is_dir():
                 argv += ["--tmpfs", str(p)]
             elif p.exists():

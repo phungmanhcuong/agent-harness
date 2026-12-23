@@ -101,6 +101,20 @@ def test_secrets_are_not_visible(ctx: Context, monkeypatch: pytest.MonkeyPatch) 
 
 
 @sandboxed
+def test_login_files_of_common_tools_are_not_readable(ctx: Context, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = ws / "home"   # inside the workspace: a home under /tmp would be hidden from the command as a whole
+    monkeypatch.setenv("HOME", str(home))
+    logins = [".config/git/credentials", ".azure/msal_token_cache.json", ".terraform.d/credentials.tfrc.json", ".cargo/credentials.toml",
+              ".pgpass", ".codex/auth.json", ".gemini/mcp-oauth-tokens.json", ".cache/huggingface/token",
+              ".local/share/uv/credentials/credentials.toml", ".config/containers/auth.json"]
+    for name in [*logins, ".cargo/config.toml"]:
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("plain" if name.endswith("config.toml") else "do-not-leak")
+    _, out = run_command(ctx, "cd ~ && cat " + " ".join(logins) + "; cat .cargo/config.toml")
+    assert "do-not-leak" not in out and out.endswith("plain")   # the settings beside a login file stay readable
+
+
+@sandboxed
 def test_no_network_by_default(ctx: Context, site: str) -> None:
     probe = f"python3 -c \"import urllib.request as u; print(u.urlopen('{site}/x', timeout=5).status)\""
     code, out = run_command(ctx, probe)

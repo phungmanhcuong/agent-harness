@@ -171,8 +171,9 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 
 - What a command prints goes to the model, and so to the model's provider, with or without `--net`.
 - Reading is wider than writing in the shell: a command can read most of the home folder. A list of well-known
-  secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude` and others) is blocked; a secret stored
-  elsewhere is not.
+  secret locations (`~/.ssh`, `~/.aws`, shell profiles, `~/.claude`, the login files of tools such as `git`, `cargo`,
+  `terraform` and `az`, and others) is blocked; a secret stored elsewhere is not. A command that needs such a login
+  does not find it, also with `--net`.
 - On Linux, `bwrap` protects by mounting, so it can protect only the `.git` folders that exist when the command
   starts (at any depth): a command can create a new one, in a workspace without one or in a new sub-folder. On
   macOS the rule is on the name, so that is not possible there. On Linux a command can also rename the folder
