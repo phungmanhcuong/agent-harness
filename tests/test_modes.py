@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import unicodedata
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 from agent_harness import Agent, Config, FakeModel, call, calls
 from agent_harness.cli import main, report
 from agent_harness.loop import CHECK_FAILED, DONE
-from agent_harness.modes import references, urls
+from agent_harness.modes import fold, references, urls
 from agent_harness.tools.shell import sandbox_kind
 
 from . import conftest
@@ -131,6 +132,12 @@ def test_a_sentence_copied_as_a_reader_sees_it_can_be_quoted(ws: Path, site: str
                          *["Done."] * 4])
     r = a.run("q")
     assert (r.status, r.problems) == (DONE, [])
+
+
+def test_a_page_full_of_broken_link_marks_does_not_hold_the_quote_check() -> None:
+    started = time.monotonic()
+    assert fold("<https://" * 10_000).startswith("<https://<https://")   # a page can be 20 times as long, and the time grew with the square
+    assert time.monotonic() - started < 1
 
 
 def test_research_without_a_report_or_without_sources_fails(ws: Path) -> None:

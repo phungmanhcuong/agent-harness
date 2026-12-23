@@ -247,7 +247,7 @@ def count_lines(path: Path) -> int:
     return count + (last != b"\n")
 
 
-_LINK_MARK = re.compile(r" ?<https?://[^>\s]*>")   # with the space that page_text puts before it
+_LINK_MARK = re.compile(r" ?<https?://[^<>\s]*>")   # with the space that page_text puts before it
 _FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
                        "\u2026": "...", "\u00a0": " ", "|": " ",
                        "\u00ad": "", "\u200b": "", "\u200c": "", "\u200d": "", "\u2060": "", "\ufeff": ""})   # these show as nothing
