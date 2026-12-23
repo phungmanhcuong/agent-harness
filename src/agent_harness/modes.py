@@ -302,6 +302,9 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
         return [f"The report at {shown} cites no URL. Every claim needs the URL of a page fetched in this run."]
     problems = [f"Cited in the report but never fetched in this run: {u} (fetch it and check the claim, or remove the claim)"
                 for u in cited if norm_url(u) not in ctx.fetched]
+    said = [u for line in without_code_blocks(answer).splitlines() for u in urls(without_code_spans(line))]
+    problems += [f"In your answer but never fetched in this run: {u} (fetch it, or leave it out; put it in backticks if you only say that it was not read)"
+                 for u in dict.fromkeys(said) if norm_url(u) not in ctx.fetched and u not in cited]
     backed: set[str] = set()
     flagged: set[str] = set()
     for quote, url in pairs:

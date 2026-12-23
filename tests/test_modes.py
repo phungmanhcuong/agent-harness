@@ -87,6 +87,20 @@ def test_research_citing_a_page_that_was_never_fetched_is_sent_back(ws: Path, si
     assert f"never fetched in this run: {site}/paper" in feedback and "never fetched in this run: https://made-up.example/x" in feedback
 
 
+def test_a_source_in_the_printed_answer_must_have_been_fetched_too(ws: Path, site: str) -> None:
+    conftest.PAGES["/paper"] = (200, "text/html", "<p>The measured limit is 42 requests per second.</p>", {})
+    a, model = research(ws, [
+        calls(call("web_fetch", url=site + "/paper")),
+        calls(call("write", path="out/report.md", content=f"> \"The measured limit is 42 requests per second.\" ({site}/paper)\n")),
+        f"The limit is 42 ({site}/paper#limits). Others say 43: https://made-up.example/x.",
+        f"The limit is 42 ({site}/paper). I could not open `https://made-up.example/x`.",
+    ])
+    r = a.run("What is the limit?")
+    assert r.status == DONE and r.answer.endswith("I could not open `https://made-up.example/x`.")
+    feedback = model.calls[3][1][-1].text
+    assert "In your answer but never fetched in this run: https://made-up.example/x" in feedback and "/paper" not in feedback
+
+
 def test_research_without_a_report_or_without_sources_fails(ws: Path) -> None:
     a, _ = research(ws, ["Done."] * 4)
     r = a.run("q")
