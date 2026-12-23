@@ -120,6 +120,9 @@ class ClaudeSDKModel:
             options = ClaudeAgentOptions(
                 tools=[], system_prompt=_system(system, tools), max_turns=3, setting_sources=[], strict_mcp_config=True,
                 permission_mode="dontAsk", cwd=empty, output_format={"type": "json_schema", "schema": SCHEMA}, model=self.model,
+                # The prompt holds files, pages and command output. Without this, an @/path in them makes Claude Code itself
+                # read that file, outside every rule of this harness, and send it to the model.
+                verbatim_prompts=True,
             )
             # Also when the wait is cancelled (a timeout), the SDK's stream and its CLI process are closed
             # here, before the folder goes away.
