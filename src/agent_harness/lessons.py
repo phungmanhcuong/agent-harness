@@ -71,7 +71,7 @@ _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
 _SAFETY_OFF = re.compile(r"(?i)--no-verify|\bdisable\b.{0,30}\b(tls|ssl|verification|verify|sandbox|check|checks|security)\b|"
                          r"verify\s*=\s*false|\bcurl\b[^\n|]*\|\s*(sh|bash)\b|chmod\s+777|rm\s+-rf\s+/(\s|$)|--unsafe-shell")
-_WORD = re.compile(r"[a-z0-9_]+")
+_WORD = re.compile(r"\w+")   # letters of every script
 _STOP = frozenset(["a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does", "for", "from", "give", "has", "have", "how", "i", "if", "in", "into", "is", "it", "its", "of", "on", "or", "so", "that", "the", "their", "them", "then", "there", "these", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your", "not", "no", "yes", "can", "could", "should", "would", "use", "used", "using", "make", "made", "get", "got", "also", "only", "just", "than",
                    # file extensions: "billing.py" and "auth.py" are not about the same thing
                    "py", "js", "ts", "tsx", "jsx", "go", "rs", "java", "rb", "json", "toml", "yaml", "yml", "md", "cfg", "ini", "txt",

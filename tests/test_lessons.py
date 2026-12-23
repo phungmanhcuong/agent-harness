@@ -1003,3 +1003,11 @@ def test_none_is_no_lesson_however_it_is_marked_but_can_begin_one(ws: Path) -> N
         assert store_for(ws).all() == []
     Agent(Model(explore_fix(ws), lesson="None is a valid result of parse_config."), ws, Config()).run("Where is parse_config?")
     assert len(store_for(ws).all()) == 1
+
+
+def test_a_lesson_in_another_script_is_chosen_by_its_words(ws: Path) -> None:
+    fill(ws)
+    store_for(ws).add({"mode": "explore", "text": "Парсер настроек живёт в папке app.", "kind": "person", "trust": "person", "evidence": {}})
+    m = Model(["It is at src/app.py:4."])
+    Agent(m, ws, Config()).run("Где живёт парсер настроек?")
+    assert "Парсер" in m.systems[0]
