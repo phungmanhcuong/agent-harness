@@ -64,7 +64,8 @@ the turn count starts again.
 
 ### Options of `say`
 
-`say` writes to the run's inbox (`inbox.jsonl` in the run folder), which the agent reads before each step.
+`say` writes to the run's inbox (`inbox.jsonl` in the run folder), which the agent reads before each step. If the run has
+already ended, it says so.
 
 | Option | Default | Meaning |
 |---|---|---|

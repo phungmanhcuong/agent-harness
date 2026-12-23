@@ -16,11 +16,11 @@ from typing import Any
 from .checkpoints import CheckpointError, describe, undo
 from .inbox import Inbox
 from .lessons import USABLE_WITHOUT_APPROVAL, problem_of, store_for
-from .loop import Agent, Config, Result
+from .loop import DONE, Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
 from .modes import MODES, REPORT_NAME, warnings
-from .transcript import Listener
+from .transcript import Listener, load
 from .ui.input import TerminalInput, start_reader, visible
 from .ui.terminal import TerminalView, follow
 from .ui.web import WebPage
@@ -257,6 +257,13 @@ def main(argv: list[str] | None = None) -> int:
             box.post({"type": "message", "text": a.text.strip()})
         if a.stop:
             box.post({"type": "stop"})
+        try:
+            end = load(Path(a.run_dir) / "transcript.jsonl").end
+        except ValueError:   # a damaged record: the run may still be going
+            end = None
+        if end is not None:
+            who = "nobody reads messages to it any more" if end.get("status") == DONE else "the agent reads messages only after `harness resume`"
+            print(f"harness: this run has already ended ({end.get('status')}); {who}", file=sys.stderr)
         return 0
     if a.command == "lessons":
         return lessons_command(a.action, a.lesson, Path(a.dir))
