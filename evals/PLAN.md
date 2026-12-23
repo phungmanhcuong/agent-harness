@@ -138,10 +138,11 @@ Run 1 (100 runs) is published as it came out: [results/2026-12-05](results/2026-
 why it says nothing about lessons. These changes come from what went wrong in it, not from its comparison (which had
 no lessons to compare):
 
-1. **No lesson was written in run 1.** The learning tasks had their trap tests inside the project. In all 20 learning
-   runs the agent read them first, followed the rule, and passed the check at once, so nothing failed and nothing was
-   learned. **Change:** the trap tests are never inside the project. A learning task's check runs them from a folder
-   outside it, so the agent meets the rule only when the check fails, which is the case lessons are for.
+1. **No lesson was written in run 1.** The learning tasks had their trap tests inside the project. In 18 of the 20
+   learning runs the agent read them first (models_gen has none), and in all 20 it passed the check at once, so nothing
+   failed and nothing was learned. **Change:** the trap tests are never inside the project. A learning task's check
+   runs them from a folder outside it, so the agent meets the rule only when the check fails, which is the case lessons
+   are for.
 2. **Even a fitting lesson would rarely have been shown.** A check without any model (one plausible lesson per project)
    found that the word-overlap choice picked it for 7 of the 20 test tasks: a short task and a short lesson share
    few words. **Change in the harness:** a project with 5 usable lessons or fewer shows them all (best first); the

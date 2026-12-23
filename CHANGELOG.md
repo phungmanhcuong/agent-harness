@@ -25,7 +25,7 @@ every review that came back caught it), every accepted finding fixed with a fail
 and live checks with the real model in a real terminal: approve, refuse with a reason, send a correction and stop,
 resume.
 
-The learning test (183 live runs in all, 3 runs of the test): lessons were written only where the model really made
+The learning test (173 recorded live runs, 3 runs of the test): lessons were written only where the model really made
 a mistake, and in one of those two projects a lesson turned 0 of 2 test tasks into 2 of 2, with no harm to control
 tasks. By the rule set in advance the verdict is "no clear effect": the test set was too easy for the model to show
 more. Details: `docs/learning.md`.
