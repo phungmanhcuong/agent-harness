@@ -68,12 +68,13 @@ task ──► ask the model ──► tool calls? ──yes──► run them �
   writes its report folder (which `--out` may place outside the workspace; it must be new or empty and must not
   be or hold the workspace, because the agent can read and change everything in it), reads the workspace only
   with `--read-workspace`. `code`: reads and writes the workspace. Every mode can read its own run folder.
-- **A reply without a tool call is the final answer.** 6 of the 10 surveyed coding harnesses end a run this way.
+- **A reply without a tool call is the final answer.** 7 of the 10 surveyed coding harnesses end a run this way.
   A separate "finish" tool (cline's option, gemini-cli's sub-agents) adds a call without adding information.
 - **The harness, not the model, decides that the run is done.** This is the main departure from the survey.
-  Every surveyed harness stops when the model stops. Here the final answer goes through the mode's end check,
-  and a failed check goes back to the model as a message with the findings, up to 3 times (`check_rounds`). After
-  that the run ends with the status `check_failed`, never `done`.
+  None of the surveyed harnesses was found to check the finished work by default (aider lints its edits). Some can be
+  set up to: goose runs shell checks named in a recipe, aider a test command, and hooks in codex and gemini-cli can
+  refuse the end. Here the final answer goes through the mode's end check, and a failed check goes back to the model as a
+  message with the findings, up to 3 times (`check_rounds`). After that the run ends with the status `check_failed`, never `done`.
 - **Other ways a run ends:** a stop by the person, the turn limit (50), the token limit for the whole run including
   sub-agents (3,000,000), a model call that fails 3 times (with 2 and 8 seconds between the tries, in
   which a stop or a pause counts; a request that the API refuses is not repeated), and the same tool call returning the same result 5 times in

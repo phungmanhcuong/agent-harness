@@ -17,8 +17,8 @@ not exist".
 - Star counts are popularity, not quality, and can be inflated. They were used only to pick what to read.
 - A reviewer (Gemini) later named rows that may be out of date in practice, because a setting file or newer
   release overrides the constant read here: gemini-cli's turn limit and next-speaker check, opencode's shell
-  timeout behaviour, codex's and cline's storage. These were not rechecked; the table says what the code at the
-  commit says.
+  timeout behaviour, codex's and cline's storage. These were not rechecked (but for
+  the next-speaker check, on 23 Dec 2026); the table says what the code at the commit says.
 - Nothing was run. The findings say what the code does, not how well it works.
 - No code was copied from any of these projects. Their licences are in the table.
 
@@ -49,13 +49,13 @@ not exist".
 
 | Point | What the harnesses do | Counted |
 |---|---|---|
-| When a run ends | A reply without a tool call ends it in codex, opencode, pi, cline, goose, learn-claude-code. gemini-cli adds a model check of "who speaks next" and a cap of 100 turns. mini-swe-agent ends only on a marker line printed by a shell command. | 6 of 10 coding harnesses end on "no tool call" |
+| When a run ends | A reply without a tool call ends it in codex, opencode, pi, cline, goose, learn-claude-code. gemini-cli adds a model check of "who speaks next" (corrected 23 Dec 2026: off by default, also at this commit, so it ends the same way) and a cap of 100 turns. mini-swe-agent ends only on a marker line printed by a shell command. | 7 of 10 coding harnesses end on "no tool call" |
 | Turn limit | gemini-cli 100, goose 1,000, mini-swe-agent none by default (it has a $3 cost limit instead), codex and pi none found. | |
 | Tool calls | All the large ones use the model's native function calling. smolagents can also let the model write Python that calls tools. | |
 | Tool calls in parallel | codex, gemini-cli, opencode, pi, goose and smolagents run the calls of one turn together; edits are kept in order (gemini-cli, codex). cline is sequential by default; aider, mini-swe-agent and learn-claude-code run one at a time. | |
 | File edits | Exact text replacement, which must match once: gemini-cli, opencode, pi, cline, goose, learn-claude-code. A patch format: codex, and opencode and cline when the model is a GPT. SEARCH/REPLACE blocks: aider. No edit tool, shell only: mini-swe-agent, smolagents. | 6 exact replace, 3 patch, 1 blocks, 2 none |
 | A non-matching edit | Always an error back to the model. gemini-cli, opencode, pi and aider first try looser matching (whitespace, Unicode); goose and aider add a "did you mean" hint. | |
-| Compaction starts at | gemini-cli 50% of the window, goose 80%, deepagents 85%, codex 90%, cline 90%; opencode and pi when less than a fixed reserve is left (about 16,000 tokens). mini-swe-agent and smolagents never compact. | |
+| Compaction starts at | gemini-cli 50% of the window, goose 80%, deepagents 85%, codex 90%, cline 90%; opencode and pi when less than a fixed reserve is left (about 16,000 tokens). mini-swe-agent and smolagents never compact (23 Dec 2026: mini-swe-agent does since 3.1.0 of 18 Dec, at 90% of the window). | |
 | What compaction keeps | A summary plus the newest part: about 20,000 tokens in codex, pi and cline; the newest 30% in gemini-cli; 10% in deepagents. | |
 | Large tool output | Saved to a file and replaced by a short part and the file's path: gemini-cli (over 40,000 characters), opencode and pi (2,000 lines or 50 KB), deepagents (20,000 tokens), deer-flow (12,000 characters), goose (200,000 characters). Cut in the middle: codex (10,000 bytes), mini-swe-agent (10,000 characters). | 6 save to a file |
 | Sub-agents | A fresh conversation for the child, and only its final text returns: gemini-cli, cline, goose, learn-claude-code, smolagents, open_deep_research, deepagents, deer-flow. codex and deepagents can also copy the parent's history. Children cannot start children in gemini-cli, learn-claude-code and deer-flow; opencode allows depth 1. | 8 of 16 |
@@ -87,7 +87,7 @@ Paths are relative to the repository at the commit in the table above; the numbe
 
 | aspect | finding | path:lines |
 |---|---|---|
-| 1 loop | `sendMessageStream` recurses; hard cap `MAX_TURNS = 100`. A run ends when the response has no pending tool calls AND a "next speaker" LLM check says the user is next; if it says "model", the loop sends "Please continue." and recurses. Where tool results are fed back (scheduler/CLI side) was not traced. Sub-agents instead need an explicit `complete_task` call (no-tool stop is an error). | packages/core/src/core/client.ts:86, 919-948, 1004; agents/local-executor.ts:131, 375 |
+| 1 loop | `sendMessageStream` recurses; hard cap `MAX_TURNS = 100`. A run ends when the response has no pending tool calls AND a "next speaker" LLM check says the user is next; if it says "model", the loop sends "Please continue." and recurses (corrected 23 Dec 2026: this check is off by default, `skipNextSpeakerCheck`, config/config.ts:1295). Where tool results are fed back (scheduler/CLI side) was not traced. Sub-agents instead need an explicit `complete_task` call (no-tool stop is an error). | packages/core/src/core/client.ts:86, 919-948, 1004; agents/local-executor.ts:131, 375 |
 | 2 tool calls | Native function calls (`resp.functionCalls`). Scheduler batches contiguous parallelizable calls and runs them with `Promise.all`; edit tools and the topic tool are never parallel; a `wait_for_previous` arg forces sequential. | core/turn.ts:387-388; scheduler/scheduler.ts:545-555, 568, 588; utils/tool-utils.ts:29-41 |
 | 3 edit tool | Exact `old_string` -> `new_string` replace (optional `allow_multiple`). Matching cascade: exact, flexible-whitespace, regex, then optional fuzzy; if still no unique match, error "Expected 1 occurrence but found N", and an LLM "fix edit" call (`FixLLMEditWithInstruction`) may retry. | tools/edit.ts:146-172, 306-350, 375-378, 561-595 |
 | 4 context limit | Compression triggers at 50% of the model's token limit (`DEFAULT_COMPRESSION_TOKEN_THRESHOLD = 0.5`). Keeps latest 30% of history (`COMPRESSION_PRESERVE_THRESHOLD`), summarises the rest into a `<state_snapshot>` followed by a second "verify" LLM pass; last 3 turns protected. Tool output: shell output over 40,000 chars is saved to a file and truncated; old function responses collapsed to 2 KB when history > 256 KB. | context/chatCompressionService.ts:45, 50, 88-100, 367, 711-717, 742-798; scheduler/tool-executor.ts:227-245; config/config.ts:487 |
