@@ -116,7 +116,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | Mode | The run is done when |
 |---|---|
 | `explore` | The answer cites at least one `path:line` or `path:line-line` (outside code blocks), and each one is a line that exists in a file inside the project. |
-| `research` | `report.md` exists and cites at least one URL; every URL in it and in the printed answer was fetched in this run; every quote (`>` lines) names its source, `> "sentence" (URL)`; every source has a quote of at least 25 characters, and the quote is found on that page. |
+| `research` | `report.md` exists and cites at least one URL; every URL in it and in the printed answer was fetched in this run; every quote (`>` lines) names its source, `> "sentence" (URL)`; every source has a quote of at least 25 characters, and the quote is found on that page as whole words. |
 | `code` | The `--check` command exits with 0. |
 
 ## Tools

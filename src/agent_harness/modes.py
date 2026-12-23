@@ -251,11 +251,36 @@ _LINK_MARK = re.compile(r" ?<https?://[^<>\s]*>")   # with the space that page_t
 _FOLD = SAME | str.maketrans({"\u2026": "...", "|": " ", "\u00ad": "", "\u200b": "", "\u200c": "", "\u200d": "", "\u2060": "", "\ufeff": ""})   # the last six show as nothing
 
 
-def fold(text: str) -> str:
-    """Text as it is compared for the quote check: no link marks, no markdown emphasis, no bars between
-    table cells, no invisible marks, one kind of quotation mark, dash and accent, lower case, single spaces."""
+def _seen(text: str) -> str:
+    """Text as a reader sees it: no link marks, no markdown emphasis, no bars between table cells, no invisible
+    marks, one kind of quotation mark, dash and accent, single spaces."""
     text = unicodedata.normalize("NFC", _LINK_MARK.sub("", text)).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
-    return re.sub(r"\s+", " ", text).strip().lower()
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def fold(text: str) -> str:
+    """Text as it is compared for the quote check: as a reader sees it, in lower case."""
+    return _seen(text).lower()
+
+
+def _goes_on(text: str, at: int) -> bool:
+    """Does a word or a number go on across this place of the text? Not in "NoteThe limit is": two parts of a page side by side.
+    Never between Chinese or Japanese characters: they have no capitals, and no spaces between words."""
+    a, b = text[at - 1], text[at]
+    number = re.match(r"\d(?:[.,]?\d|\^|[a-z]|[B-HJ-Z]\b)", text[at - 1:at + 2]) or re.match(r"\d[.,]\d", text[at - 2:at + 1])
+    return bool(number) or (a == "^" and b.isdigit()) or (a.lower() != a.upper() and b.lower() != b.upper() and not (b.isupper() and (a.islower() or text[at + 1:at + 2].islower())))
+
+
+def on_page(quote: str, page: str) -> bool:
+    """Is the quote on the page as whole words and numbers? "42 requests" is not on a page that says "142 requests"."""
+    page = f"  {_seen(page)}  "
+    low = page.lower()
+    if len(low) != len(page):   # a few capitals become two characters: then the places are only right in the lower case
+        page = low
+    at = low.find(quote)
+    while at >= 0 and (_goes_on(page, at) or _goes_on(page, at + len(quote))):
+        at = low.find(quote, at + 1)
+    return at >= 0
 
 
 _QUOTE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)*>")   # a quote line, also as the start of a list item
@@ -350,7 +375,7 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
         if len(quote) < MIN_QUOTE:
             flagged.add(key)
             problems.append(f'The quote "{quote}" for {url} is too short to check (under {MIN_QUOTE} characters). Quote a full sentence.')
-        elif quote not in fold(page):
+        elif not on_page(quote, page):
             flagged.add(key)
             problems.append(f'The quote "{quote[:200]}" is not on the page {url}. Copy the sentence exactly from the fetched text, or remove the claim.')
         else:

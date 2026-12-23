@@ -153,6 +153,24 @@ def test_an_invented_quote_does_not_pass_beside_a_true_one(ws: Path, site: str, 
     assert status == CHECK_FAILED and "raised to 99" in problems[0]
 
 
+@pytest.mark.parametrize("on_page, quote", [
+    ("The limit is 142 requests per second for all.", "42 requests per second for all."),
+    ("Aspirin is unsafe for children under twelve.", "Safe for children under twelve."),
+    ("The plan for all of the teams costs 42.50 dollars.", "The plan for all of the teams costs 42"),
+])
+def test_a_quote_cut_inside_a_word_or_a_number_does_not_pass(ws: Path, site: str, on_page: str, quote: str) -> None:
+    status, problems = checked(ws, site, f"<p>{on_page}</p>", f'> "{quote}" (SITE)\n')
+    assert status == CHECK_FAILED and "is not on the page" in problems[0]
+
+
+@pytest.mark.parametrize("on_page, quote", [
+    (f"<b>Note</b>{LIMIT}", LIMIT),
+    ("根据我们的测试该服务对每个用户的限制为每秒四十二个请求没有任何例外", "该服务对每个用户的限制为每秒四十二个请求没有任何例外"),
+], ids=["two parts of a page side by side", "Chinese has no spaces"])
+def test_a_quote_that_cuts_no_word_passes(ws: Path, site: str, on_page: str, quote: str) -> None:
+    assert checked(ws, site, f"<p>{on_page}</p>", f'> "{quote}" (SITE)\n') == (DONE, [])
+
+
 def test_a_quote_in_a_list_item_is_read(ws: Path, site: str) -> None:
     assert checked(ws, site, f"<p>{LIMIT}</p>", f'- > "{LIMIT}" (SITE)\n') == (DONE, [])
 
