@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -175,3 +176,24 @@ def test_other_runs_are_not_readable(ws: Path) -> None:
         READ_TOOL.run(c, {"path": ".harness/runs/old/transcript.jsonl"})
     assert "SECRET" not in SEARCH_TOOL.run(c, {"pattern": "SECRET", "path": ".harness"})
     assert "old" not in LIST_TOOL.run(c, {"glob": ".harness/runs/*/*"})
+
+
+def test_the_records_of_a_project_below_this_one_are_protected_too(ctx: Context, ws: Path) -> None:
+    # packages/a was the project of an earlier run, so it has a .harness folder of its own.
+    old = ws / "packages" / "a" / ".harness" / "runs" / "old"
+    old.mkdir(parents=True)
+    (old / "transcript.jsonl").write_text("SECRET-OF-AN-OLD-RUN")
+    with pytest.raises(Denied, match="other runs"):
+        READ_TOOL.run(ctx, {"path": "packages/a/.harness/runs/old/transcript.jsonl"})
+    for path in ["packages/a/.harness/runs/old/new.txt", "packages/a/.HARNESS/new.txt"]:
+        with pytest.raises(Denied, match="protected"):
+            WRITE_TOOL.run(ctx, {"path": path, "content": "x"})
+    assert "SECRET" not in SEARCH_TOOL.run(ctx, {"pattern": "SECRET", "path": "packages/a/.harness"})
+
+
+def test_a_very_long_line_cannot_hold_the_search(ctx: Context, ws: Path) -> None:
+    (ws / "src" / "bundle.min.js").write_text("a.discount=1;" * 12_000)   # one line, as in a minified file
+    began = time.monotonic()
+    out = SEARCH_TOOL.run(ctx, {"pattern": ".*discount.*rate"})
+    assert time.monotonic() - began < 5   # without the limit: minutes
+    assert out == "no matches\n[only the first 2000 characters of each line were searched; the first longer line is src/bundle.min.js:1]"

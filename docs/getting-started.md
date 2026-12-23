@@ -41,8 +41,8 @@ log in once (`claude`, then follow the prompts). There is no key to set.
 uv run harness explore "In which function, and on which line, is the discount applied?" --dir examples/quickstart
 ```
 
-The answer is printed. Every statement points at a file and line, such as `shop/cart.py:7`, and the harness has
-checked that each one exists. Explore mode cannot change any file.
+The answer is printed. It points at files and lines, such as `shop/cart.py:7`, and the harness has checked that each
+one exists. Explore mode cannot change any file.
 
 ## 5. Code: fix the bug
 
@@ -53,12 +53,14 @@ cp -r examples/quickstart /tmp/shop
 uv run harness code "One test fails. Find the bug and fix it." --dir /tmp/shop --check "python3 -m unittest -q"
 ```
 
-The agent reads the code, edits it and runs the tests in a sandbox. The run counts as done only when your
+The agent reads the code, edits it and runs the tests in a sandbox. In a terminal it asks before each edit and command:
+type `y`, or `n` and your reason (`--yes` turns the questions off). The run counts as done only when your
 `--check` command exits with 0; the harness runs that command itself and does not take the model's word for it.
 
 > [!IMPORTANT]
 > Read the list of changed files at the end. If a test file is among them, the harness says so: a check can pass
-> because a test was weakened instead of the code being fixed.
+> because a test was weakened instead of the code being fixed. The lines there also name the command that takes the
+> changes back (`harness undo ...`).
 
 Shell commands need the operating system's sandbox: macOS has one built in; on Linux install `bwrap` (package
 `bubblewrap`). Windows has none, so `code` mode's shell does not run there.
@@ -89,7 +91,7 @@ After the answer comes a status line:
 ```
 
 - `[done]` is the status. Anything else means the work is not finished: `check_failed`, `turn_limit`,
-  `token_limit`, `stuck` or `model_error` (see the [reference](reference.md#statuses-and-exit-codes)).
+  `token_limit`, `stuck`, `model_error` or `stopped` (see the [reference](reference.md#statuses-and-exit-codes)).
 - The cost is the SDK's estimate at API prices. On a Claude Code subscription you are not billed it.
 - The run folder holds the full record of the run.
 
@@ -99,12 +101,8 @@ Each run gets a folder in `<dir>/.harness/runs/`. `transcript.jsonl` has one lin
 call and result, in order. Large tool results are in `outputs/`, fetched pages in `pages/`, and each sub-agent has
 its own `sub-N.jsonl`.
 
-Add these two lines to the `.gitignore` of any project you use the harness on:
-
-```text
-.harness/
-reports/
-```
+Only you can read the run folders, and git ignores `.harness/` by itself. Research reports are in `reports/`; add
+`reports/` to the project's `.gitignore` if you do not want them in it.
 
 ## 9. Continue a stopped run
 

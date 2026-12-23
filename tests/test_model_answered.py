@@ -48,3 +48,20 @@ def test_the_sdk_model_reports_which_model_answered(monkeypatch: pytest.MonkeyPa
         monkeypatch.delenv(n)
     r = ClaudeSDKModel("claude-sonnet-5-5").complete("system", [Message("user", "q")], [])
     assert r.text == "hi" and r.model == "claude-sonnet-5-5-20261201"
+
+
+def test_a_model_call_leaves_no_copy_of_the_conversation_in_the_home_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code writes every call to ~/.claude/projects unless told not to: one file per step, each with the whole conversation."""
+    claude_agent_sdk = pytest.importorskip("claude_agent_sdk")
+    from agent_harness.claude_sdk import ClaudeSDKModel
+
+    seen: list[Any] = []
+
+    async def fake_query(prompt: Any, options: Any) -> AsyncIterator[Any]:
+        seen.append(options)
+        yield claude_agent_sdk.ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s",
+                                             structured_output={"text": "hi", "tool_calls": []})
+
+    monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
+    ClaudeSDKModel(allow_api_key=True).complete("system", [Message("user", "q")], [])
+    assert seen[0].env.get("CLAUDE_CODE_SKIP_PROMPT_HISTORY") == "1"

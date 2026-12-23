@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,13 +43,25 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def outside_program(name: str, root: Path) -> str | None:
+    """The full path of the first program of this name on the PATH that is not in the project. What the harness starts itself
+    (git, the sandbox) has no sandbox around it, and the agent can write in the project: also in a virtualenv or a
+    node_modules/.bin there that is on the PATH."""
+    def usable(file: str) -> bool:
+        return (os.path.isabs(file) and os.path.isfile(file) and os.access(file, os.X_OK)
+                and not any(_inside(_resolve(Path(p)), _resolve(root)) for p in (file, os.path.dirname(file))))
+
+    first = shutil.which(name)
+    if first is None or usable(first):
+        return first
+    return next((f for d in os.environ.get("PATH", "").split(os.pathsep) if usable(f := os.path.join(d, name))), None)
+
+
 def _protected(full: Path, root: Path) -> str:
     """The protected folder `full` is in, or "". Letter case is ignored: on a disk that ignores
     case (the macOS default) .GIT and .git are the same folder."""
-    if _inside(full, root):
-        first = full.relative_to(root).parts[:1]
-        if first and first[0].casefold() == ".harness":
-            return ".harness"
+    if _inside(full, root) and ".harness" in (x.casefold() for x in full.relative_to(root).parts):   # a project below this one has records too
+        return ".harness"
     # .git anywhere in the path, also in a write folder outside the workspace: a vendored repository
     # or a submodule has hooks and a config too.
     return ".git" if ".git" in (x.casefold() for x in full.parts) else ""
@@ -94,7 +107,10 @@ class Workspace:
         return _resolve(p if p.is_absolute() else self.root / p)
 
     def readable(self, path: str) -> Path:
-        full = self._full(path)
+        return self.may_read(self._full(path), path)
+
+    def may_read(self, full: Path, path: str) -> Path:
+        """The rules of readable() for a path that is already the real one (no link in it)."""
         if _inside(full, self.run_dir):
             return full
         if self.read_roots is not None:
@@ -104,7 +120,7 @@ class Workspace:
         elif not _inside(full, self.root):
             raise Denied(f"outside the workspace: {path}")
         inner = full.relative_to(self.root).parts if _inside(full, self.root) else ()
-        if len(inner) > 1 and inner[0].casefold() == ".harness":   # any letter case: .HARNESS is .harness on a macOS disk
+        if ".harness" in (x.casefold() for x in inner[:-1]):   # at any depth; any letter case: .HARNESS is .harness on a macOS disk
             raise Denied(f"the records of other runs are not readable: {path}")
         return full
 

@@ -85,6 +85,16 @@ def test_harness_say_writes_to_the_inbox(ws: Path, capsys: pytest.CaptureFixture
     assert main(["say", str(ws / "nope"), "x"]) == 2 and "no run record" in capsys.readouterr().err
 
 
+def test_harness_say_tells_when_the_run_has_ended(ws: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    going = Agent(FakeModel([]), ws)
+    going.transcript.start("explore", "q", {})
+    assert main(["say", str(going.run_dir), "use pytest"]) == 0 and capsys.readouterr().err == ""
+    main(["say", str(Agent(FakeModel([ANSWER]), ws).run("q").run_dir), "use pytest"])
+    assert "already ended (done); nobody reads" in capsys.readouterr().err
+    main(["say", str(Agent(FakeModel([calls(call("list"))]), ws, Config(max_turns=1)).run("q").run_dir), "use pytest"])
+    assert "already ended (turn_limit); the agent reads messages only after `harness resume`" in capsys.readouterr().err
+
+
 def test_the_live_view_shows_messages_and_a_stop(ws: Path) -> None:
     import io
 

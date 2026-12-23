@@ -1,7 +1,8 @@
 """Snapshots of the project during a code run, so a person can see every change and undo the run.
 
-A hidden git repository (the way Cline does it) records the project's files before the run and after every step
-that could change them. It sees changes made by shell commands too, not only by the edit and write tools.
+A hidden git repository records the project's files before the run, and before and after every step that could change
+them. It sees changes made by shell commands too, not only by the edit and write tools. What changed between two steps
+was not the run (you, or another run in the same project): undo leaves it alone.
 
 The hidden repository is kept outside the project, in HARNESS_HOME (by default ~/.local/share/agent-harness), under
 snapshots/. It must not live in the project: a cloned project could ship one with git settings that run a program
@@ -20,15 +21,19 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
 from .lessons import home, inside
+from .workspace import outside_program
 
 TIMEOUT = 60
 EXCLUDE = (".harness/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/")
+CACHE = re.compile(r"(?:^|/)(?:\.harness|__pycache__|\.\w+_cache)/")   # left out, and not worth a word either
 # Highest-priority attributes: no conversion of any kind, so a snapshot holds the bytes as they are on disk.
 ATTRIBUTES = "* -text -ident -filter !eol !working-tree-encoding\n"
 SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
@@ -70,13 +75,20 @@ class Checkpoints:
         self.seed = store / "last.index"     # the index of the last snapshot of any run: git need not read every file again
         self.index = Path(run_dir) / index_name
         self.exclude = Path(run_dir) / f"{index_name}.exclude"   # folders left out for this run (empty repositories)
-        self.ok = shutil.which("git") is not None
-        self.reason = "" if self.ok else "git is not installed"
+        self.there = Path(run_dir) / f"{index_name}.there"   # what git ignored in the project when the run began
+        self.private = Path(run_dir) / f"{index_name}.private"   # the files that only their owner could read then
+        self.git = outside_program("git", self.root) or ""
+        self.ok = bool(self.git)
+        self.reason = "" if self.ok else "git is not installed (one inside the project is not used)"
         if self.ok and inside(store, self.root):   # the agent can change files in the project: it could change its snapshots
             self.ok, self.reason = False, f"the snapshot store would be inside the project ({store})"
         self.start: str | None = None
         self.last: str | None = None
+        self.taken: list[str] = []        # every snapshot of the run, and of these the ones that show what changed while no step was working
+        self.outside: set[str] = set()
+        self.files = ""   # git's id of the project's content at the last snapshot: the same files give the same id
         self.seeded = False
+        self.begun = time.time()
         self.left_out: list[str] = []
         if self.exclude.exists():   # a later Checkpoints for the same run (undo) keeps the folders left out before
             for line in self.exclude.read_text(encoding="utf-8").splitlines():
@@ -94,8 +106,9 @@ class Checkpoints:
         # The person's own ignore file is never read; this run's list of left-out folders is.
         excludes = str(self.exclude) if self.exclude.exists() else os.devnull
         try:
-            out = subprocess.run(["git", *SAFE, "-c", f"core.excludesFile={excludes}", *args], cwd=self.root, env=env, input=data,
-                                 capture_output=True, timeout=TIMEOUT, check=False)
+            # A session of its own: Ctrl-C in the terminal is for the run (it pauses), not for a git that is taking a snapshot.
+            out = subprocess.run([self.git, *SAFE, "-c", f"core.excludesFile={excludes}", *args], cwd=self.root, env=env, input=data,
+                                 capture_output=True, timeout=TIMEOUT, check=False, start_new_session=True)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise CheckpointError(f"git {args[0]}: {e}") from e
         if out.returncode != 0:
@@ -107,6 +120,7 @@ class Checkpoints:
         if not (self.git_dir / "HEAD").exists():
             self.git_dir.parent.mkdir(parents=True, exist_ok=True)
             self._git("init", "--quiet")
+        self.git_dir.parent.chmod(0o700)   # copies of the project's files, also of private ones
         info = self.git_dir / "info"
         info.mkdir(parents=True, exist_ok=True)
         for name, text in (("exclude", "\n".join(EXCLUDE) + "\n"), ("attributes", ATTRIBUTES)):
@@ -114,8 +128,17 @@ class Checkpoints:
             if not f.exists() or f.read_text(encoding="utf-8") != text:
                 f.write_text(text, encoding="utf-8")
 
+    def _forget(self, paths: list[str], index: Path) -> None:
+        """Take paths out of the index, without looking at the files."""
+        if paths:
+            self._git("update-index", "--force-remove", "-z", "--stdin", data="\0".join(paths).encode(), index=index)
+
     def _add(self, target: Path) -> None:
         """git add -A, leaving out (and naming) empty repositories inside the project: git refuses to add those."""
+        # For a repository that is already in the index, git add starts `git status` inside it, and its settings can name a program
+        # (a "clean" filter) that git then runs, outside the sandbox. As a new entry it is only looked up, never entered.
+        entries = self._git("ls-files", "-s", "-z", index=target).split("\0")
+        self._forget([e.partition("\t")[2] for e in entries if e.startswith(REPOSITORY + " ")], target)
         for _ in range(20):
             try:
                 self._git("add", "-A", "--", ".", index=target)
@@ -148,31 +171,48 @@ class Checkpoints:
             self._add(target)
         return self._git("write-tree", index=target).strip()
 
-    def snapshot(self, label: str) -> str | None:
-        """Store the project as it is now. None (and snapshots stop for this run) if that is not possible."""
+    def snapshot(self, label: str, own: bool = True) -> str | None:
+        """Store the project as it is now. None (and snapshots stop for this run) if that is not possible. own=False: no step of
+        the run was working since the last snapshot; if nothing changed, that one is given back."""
         if not self.ok:
             return None
-        try:
-            tree = self.tree()
-            commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
-            # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
-            fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
-            os.close(fd)
-            copy_index(self.index, Path(part))
-            os.replace(part, self.seed)
-        except (CheckpointError, OSError) as e:
-            self.ok, self.reason = False, str(e)
-            return None
+        for wait in (0.1, 0.3, 0.9, 0):
+            try:
+                return self._snapshot(label, own)
+            except (CheckpointError, OSError) as e:
+                self.reason = str(e)
+                if isinstance(e.__cause__, subprocess.TimeoutExpired):
+                    break
+                time.sleep(wait)   # another program can be the reason: a file vanished while git read it, or a second run sets up the same store
+        self.ok = False
+        return None
+
+    def _snapshot(self, label: str, own: bool) -> str | None:
+        Path(f"{self.index}.lock").unlink(missing_ok=True)   # left by a git that was killed; nobody else uses the index of this run
+        tree = self.tree()
+        if not own and tree == self.files:
+            return self.last
+        if self.start is None:   # if the run changes .gitignore, these files will look new, but they were there
+            there = self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+            self.there.write_text(there + "".join(f"{r}/\0" for r in self.repositories(tree)), encoding="utf-8")
+            files = [p for p in self._git("ls-files", "-z").split("\0") if p]
+            self.private.write_text("\0".join(p for p in files if stat.S_ISREG(m := (self.root / p).lstat().st_mode) and not m & 0o077), encoding="utf-8")
+        commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
+        # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
+        fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
+        os.close(fd)
+        copy_index(self.index, Path(part))
+        os.replace(part, self.seed)
         if self.start is None:
             self.start = commit
-        self.last = commit
+        self.last, self.files = commit, tree
+        self.taken.append(commit)
+        if not own:
+            self.outside.add(commit)
         return commit
 
     def _forget_ignored(self, index: Path) -> None:
-        ignored = [p for p in self._git("ls-files", "-i", "-c", "--exclude-standard", "-z", index=index).split("\0") if p]
-        if ignored:
-            self._git("rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul",
-                      data="\0".join(ignored).encode(), index=index)
+        self._forget([p for p in self._git("ls-files", "-i", "-c", "--exclude-standard", "-z", index=index).split("\0") if p], index)
 
     def changed_paths(self, a: str, b: str, index: Path | None = None) -> list[str]:
         """Only which paths differ (cheaper than changes(): no line counts)."""
@@ -201,6 +241,42 @@ class Checkpoints:
             out.append({"path": path, "status": status.get(path, "modified"),
                         "added": None if added == "-" else int(added), "removed": None if removed == "-" else int(removed)})
         return sorted(out, key=lambda c: c["path"])
+
+    def run_changes(self, taken: list[str], outside: set[str]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+        """(what the run changed, which of these files someone else changed too, the files that only someone else changed)."""
+        before = dict(zip(taken[1:], taken, strict=False))
+        runs: set[str] = set()
+        others: set[str] = set()
+        now = runs
+        data = "".join(f"{b} {a}\n" for b, a in before.items()).encode()
+        for part in self._git("diff-tree", "--stdin", "-r", "--no-renames", "--name-only", "-z", data=data).split("\0"):
+            if part in before:
+                now = others if part in outside else runs
+            elif part:
+                now.add(part)
+        changes = self.changes(taken[0], taken[-1])
+        there = sorted(self.there.read_text(encoding="utf-8").split("\0")) if self.there.exists() else []
+        # git names a wholly ignored folder once ("build/"), and a folder with some ignored files together with these files.
+        folders = tuple(p for p, after in zip(there, [*there[1:], ""], strict=False) if p.endswith("/") and not after.startswith(p))
+        runs -= {c["path"] for c in changes if c["status"] == "added" and (c["path"] in there or c["path"].startswith(folders))}
+        paths = [c["path"] for c in changes]
+        return [c for c in changes if c["path"] in runs], [p for p in paths if p in runs & others], [p for p in paths if p not in runs]
+
+    def ignored_changes(self) -> list[str]:
+        """Files changed since this run (or its resume) began that no snapshot covers, because git ignores them: .env, a package
+        in node_modules/. A deleted one is not seen."""
+        try:
+            names = self._git("ls-files", "-z", "--others", "--ignored", "--exclude-standard").split("\0")
+        except CheckpointError:
+            return []
+        out = []
+        for name in names:
+            try:   # ctime: unlike the file's own date, a program cannot set it
+                if name and not CACHE.search(name) and (self.root / name).lstat().st_ctime >= self.begun:
+                    out.append(name)
+            except OSError:
+                continue
+        return sorted(out)
 
     def repositories(self, tree: str) -> list[str]:
         """Folders in this snapshot that are other git repositories, and empty ones left out: their files are not
@@ -263,16 +339,24 @@ def _not_the_runs(root: Path, rel: str, added: set[str]) -> list[str]:
 
 def undo(run_dir: Path, force: bool = False) -> str:
     """Put every file the run changed back as it was before the run. Refuses files changed after the run, unless forced."""
-    from .transcript import Transcript, load
+    from .transcript import alone
 
     run_dir = Path(run_dir).resolve()
+    with alone(run_dir / "transcript.jsonl"):
+        return _undo(run_dir, force)
+
+
+def _undo(run_dir: Path, force: bool) -> str:
+    from .transcript import Transcript, load
+
     loaded = load(run_dir / "transcript.jsonl")
-    if not loaded.checkpoints:
-        raise ValueError("this run has no snapshots (it was not a code run, or git was missing), so it cannot be undone")
     if loaded.undone:
         raise ValueError("this run was already undone")
-    if loaded.end is None and not force:
-        raise ValueError("the run has not ended: stop it first (harness say RUN_DIR --stop), or use --force")
+    if not loaded.checkpoints:
+        raise ValueError(f"this run has no snapshots ({loaded.checkpoints_stopped or 'it was not a code run'}), so it cannot be undone")
+    if loaded.end is None and loaded.working and not force:
+        raise ValueError("this run was cut off before its end, so what its last step changed is not known. Nothing was undone. Continue it with harness "
+                         "resume, or use --force to put back what the snapshots show.")
     if loaded.checkpoints_stopped and not force:
         raise ValueError(f"snapshots stopped during this run ({loaded.checkpoints_stopped[:200]}), so changes made after that are "
                          "not known. Nothing was undone. Use --force to put back only what the snapshots show.")
@@ -291,8 +375,12 @@ def undo(run_dir: Path, force: bool = False) -> str:
         else:
             index.unlink()
         start, last = loaded.checkpoints[0], loaded.checkpoints[-1]
-        touched = cp.changes(start, last)
-        later = set(cp.changed_paths(last, cp.tree(index), index=index))
+        touched, both, foreign = cp.run_changes(loaded.checkpoints, loaded.outside)
+        if both and not force:
+            raise ValueError(f"someone else changed these files too while the run was not working on them: {', '.join(both)}. Nothing was undone. "
+                             "Use --force to put them back as they were before the run (the other changes to them are lost).")
+        now = cp.tree(index)   # a file that is as before the run again (put back by hand, or by an undo that was cut) is no clash
+        later = {*cp.changed_paths(last, now, index=index)} & {*cp.changed_paths(start, now, index=index)}
         clash = sorted({c["path"] for c in touched for path in later if _overlaps(c["path"], path)})
         if clash and not force:
             raise ValueError(f"these files were changed after the run: {', '.join(clash)}. Nothing was undone. "
@@ -315,11 +403,16 @@ def undo(run_dir: Path, force: bool = False) -> str:
             if target.is_file() or target.is_symlink():
                 target.unlink()
         back = [c["path"] for c in done if c["status"] != "added"]
+        private = set(cp.private.read_text(encoding="utf-8").split("\0")).intersection(back) if cp.private.exists() else ()
         if back:   # one git call for all of them
             cp._git("checkout", start, "--pathspec-from-file=-", "--pathspec-file-nul", data="\0".join(back).encode(), index=index)
+        for p in private:   # git knows only the executable bit: a file that only its owner may read stays so
+            if (root / p).is_file() and not (root / p).is_symlink():   # never the file a link points to
+                (root / p).chmod((root / p).stat().st_mode & 0o700)
     finally:
         index.unlink(missing_ok=True)
-    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped + left, forced=force)
+    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped + left + foreign, forced=force)
     note = f" Left alone, because a folder on the way is now a link: {', '.join(skipped)}." if skipped else ""
     note += f" Left alone, because they are separate repositories: {', '.join(left)}." if left else ""
+    note += f" Left alone, because they were there before the run (git ignored them, so no snapshot has them), or someone else changed them: {', '.join(foreign)}." if foreign else ""
     return f"{len(done)} files put back as they were before the run: {describe(done)}.{note}"

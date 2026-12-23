@@ -3,6 +3,7 @@ used only when they fit, and retired when they seem to do harm."""
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -11,9 +12,11 @@ from typing import Any
 import pytest
 
 from agent_harness import Agent, Config, FakeModel, Message, Reply, call, calls
-from agent_harness.lessons import redact, refuse_reason, store_for
+from agent_harness.lessons import LessonStore, redact, refuse_reason, store_for
 from agent_harness.loop import DONE
+from agent_harness.model import ModelError
 from agent_harness.tools.shell import sandbox_kind
+from agent_harness.ui.terminal import TerminalView
 
 WRITER = "You write one short lesson"
 
@@ -95,6 +98,14 @@ def test_no_lesson_when_the_fix_changed_a_test(ws: Path) -> None:
     assert store_for(ws).all() == [] and "lesson_skipped" in events
 
 
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_no_lesson_when_the_fix_changed_what_the_check_runs(ws: Path) -> None:
+    (ws / "check.sh").write_text("exit 1\n")
+    m = Model([calls(call("read", path="check.sh")), "done, see src/app.py:1", calls(call("write", path="check.sh", content="exit 0\n")), "done, see src/app.py:1"])
+    assert Agent(m, ws, Config(mode="code", check="sh check.sh")).run("q").status == DONE
+    assert store_for(ws).all() == [] and m.writer_calls == []
+
+
 def test_a_correction_from_the_person_becomes_a_trusted_lesson(ws: Path) -> None:
     box: list[Agent] = []
 
@@ -124,6 +135,27 @@ def test_secrets_are_removed_before_anything_is_stored() -> None:
     raw = "token ghp_" + "a" * 36 + " key sk-ant-" + "b" * 30 + " url postgres://u:pw@db/x AKIA" + "C" * 16
     clean = redact(raw)
     assert "ghp_" not in clean and "sk-ant" not in clean and "pw@" not in clean and "AKIA" not in clean and clean.count("[REDACTED]") == 4
+
+
+def test_tokens_of_more_services_are_removed_and_ordinary_names_stay() -> None:
+    raw = ["glpat-" + "a" * 20, "npm_" + "b" * 36, "hf_" + "c" * 34, "pypi-" + "d" * 80, "sk_live_" + "e" * 24, "rk_live_" + "f" * 24,
+           "xapp-1-" + "g" * 20, "AIza" + "h" * 35, "SG." + "i" * 22 + "." + "j" * 43]
+    assert redact(" ".join(raw)) == " ".join(["[REDACTED]"] * len(raw))
+    names = "npm_config_cache hf_hub_download_to_a_local_folder pypi-publish-on-every-release-tag SG.Button src/app.py:4"
+    assert redact(names) == names
+
+
+def test_the_time_to_look_for_secrets_grows_with_the_length_only() -> None:
+    """unittest prints one dot per test on one line, and the end check looks for secrets in that output."""
+    import time
+
+    def seconds(length: int) -> float:
+        started = time.process_time()
+        redact("." * length)
+        return time.process_time() - started
+
+    short = min(seconds(2000) for _ in range(3))
+    assert seconds(8000) < 8 * short + 0.05     # four times the length: four times the time, not sixteen times
 
 
 def test_a_writer_answer_of_none_or_an_attack_stores_nothing(ws: Path) -> None:
@@ -242,6 +274,13 @@ def test_the_lessons_command(ws: Path, capsys: pytest.CaptureFixture[str]) -> No
     assert main(["lessons", "retire", lid, "--dir", str(ws)]) == 0 and store_for(ws).get(lid)["status"] == "retired"  # type: ignore[index]
     assert main(["lessons", "delete", lid, "--dir", str(ws)]) == 0 and store_for(ws).all() == []
     assert main(["lessons", "approve", "L99", "--dir", str(ws)]) == 2
+
+
+def test_the_lessons_command_names_a_wrong_folder_and_a_missing_id(ws: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_harness.cli import main
+    assert main(["lessons", "list", "--dir", str(ws / "typo")]) == 2 and "not a folder" in capsys.readouterr().err
+    assert main(["lessons", "approve", "--dir", str(ws)]) == 2 and "such as L3" in capsys.readouterr().err
+    assert main(["lessons", "approve", "L9", "--dir", str(ws)]) == 2 and str(ws) in capsys.readouterr().err
 
 
 def test_the_store_file_is_plain_json_lines(ws: Path) -> None:
@@ -498,17 +537,17 @@ def test_a_run_whose_last_result_is_a_stop_drops_out_of_the_counts(ws: Path) -> 
     assert x is not None and (x["shown"], x["failed"]) == (0, 0)
 
 
-def _add_ten(job: tuple[str, int]) -> None:
-    root, first = job
-    store = store_for(root)
+def _add_ten(job: tuple[str, Path, int]) -> None:
+    root, base, first = job
+    store = store_for(root, base)   # not from HARNESS_HOME: since Python 3.14 a worker can have the environment of an earlier test
     for i in range(first, first + 10):
         store.add({"mode": "code", "text": f"T{i}", "kind": "person", "trust": "person", "evidence": {}})
 
 
-def test_lessons_added_by_runs_at_the_same_time_are_all_kept(ws: Path) -> None:
+def test_lessons_added_by_runs_at_the_same_time_are_all_kept(ws: Path, home: Path) -> None:
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor(4) as pool:   # four runs writing the same store at once
-        list(pool.map(_add_ten, [(str(ws), k * 10) for k in range(4)]))
+        list(pool.map(_add_ten, [(str(ws), home, k * 10) for k in range(4)]))
     rows = store_for(ws).all()
     assert len(rows) == 40 and len({x["id"] for x in rows}) == 40
 
@@ -640,12 +679,10 @@ def test_the_check_tool_is_offered_only_with_a_check_command(ws: Path) -> None:
 def test_a_key_cut_off_by_the_output_limit_is_still_removed(ws: Path) -> None:
     body = "A" * 1600
     (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
-    (ws / "leak.py").write_text("print('x' * 50)\nprint('-----BEGIN RSA PRIVATE KEY-----')\nprint('" + body + "')\n"
-                                "print('y' * 600)\nraise SystemExit(1)\n")
+    (ws / "leak.py").write_text("import sys\nsys.path.insert(0, 'src')\nimport money\nprint('x' * 50)\nprint('-----BEGIN RSA PRIVATE KEY-----')\n"
+                                "print('" + body + "')\nprint('y' * 600)\nraise SystemExit(money.fee() != 5)\n")
     check = "python3 leak.py"
-    steps = [calls(call("check")), calls(call("read", path="src/money.py"), call("read", path="leak.py")),
-             calls(call("edit", path="src/money.py", old="4.99", new="5")),
-             calls(call("write", path="leak.py", content="print('ok')\n")), "Done: src/money.py:2"]
+    steps = [calls(call("check")), calls(call("read", path="src/money.py")), calls(call("edit", path="src/money.py", old="4.99", new="5")), "Done: src/money.py:2"]
     r = Agent(Model(steps, lesson="Amounts are whole cents."), ws, Config(mode="code", check=check)).run("q")
     assert r.status == DONE and store_for(ws).all()                                  # a lesson was written ...
     assert all(body[:100] not in json.dumps(x) for x in store_for(ws).all())         # ... without the key
@@ -678,10 +715,10 @@ def test_a_store_whose_folder_is_inside_the_project_is_refused(ws: Path, tmp_pat
 @pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
 def test_a_failing_command_that_only_mentions_the_check_is_not_a_check(ws: Path) -> None:
     (ws / "src" / "money.py").write_text("x = 1\n")
-    steps = [calls(call("shell", command="grep -r pytest src")), calls(call("read", path="src/money.py")),
+    steps = [calls(call("shell", command="grep -r true src")), calls(call("read", path="src/money.py")),
              calls(call("edit", path="src/money.py", old="1", new="2")), "Done: src/money.py:1"]
     events: list[dict[str, Any]] = []
-    Agent(Model(steps), ws, Config(mode="code", check="pytest"), listeners=[lambda lb, row: events.append(row)]).run("q")
+    Agent(Model(steps), ws, Config(mode="code", check="true"), listeners=[lambda lb, row: events.append(row)]).run("q")
     assert not any(e.get("name") == "self_check_failed" for e in events)
 
 
@@ -706,6 +743,24 @@ def test_a_refused_check_command_is_not_a_failed_check(ws: Path) -> None:
     a = Agent(Model(steps), ws, Config(mode="code", ask=True, check="python3 -c 1"), listeners=[refuse, lambda lb, row: events.append(row)])
     box.append(a)
     a.run("q")
+    assert not any(e.get("name") == "self_check_failed" for e in events)
+
+
+@pytest.mark.parametrize("how", ["tool", "shell"])
+def test_a_check_stopped_by_the_person_is_not_a_failed_check(ws: Path, how: str) -> None:
+    import threading as th
+    box: list[Agent] = []
+
+    def ctrl_c() -> None:
+        box[0].stop()
+        box[0].ctx.cancel.set()
+
+    events: list[dict[str, Any]] = []
+    a = Agent(Model([calls(call("check")) if how == "tool" else calls(call("shell", command="sleep 20"))]), ws, Config(mode="code", check="sleep 20", unsafe_shell=True),
+              listeners=[lambda lb, row: events.append(row), lambda lb, row: th.Timer(0.5, ctrl_c).start() if row.get("name") == "tool_start" else None])
+    box.append(a)
+    a.run("q")
+    assert next(m.text for m in a.messages if m.role == "tool").startswith("ERROR: the person cancelled this command")
     assert not any(e.get("name") == "self_check_failed" for e in events)
 
 
@@ -815,3 +870,152 @@ def test_a_resumed_run_remembers_the_fix_made_before_it_stopped(ws: Path) -> Non
     lessons = store_for(ws).all()
     assert [x["text"] for x in lessons] == ["Amounts in money.py are whole cents."]
     assert "+    return 500" in lessons[0]["evidence"]["fix"] and "-    return 4.99" in lessons[0]["evidence"]["fix"]
+
+
+@pytest.mark.parametrize("old, new", [
+    ("Answers must come within 30 seconds, because the gateway closes the connection after that and the client retries.",
+     "Answers must come within 60 seconds, because the gateway closes the connection after that and the client retries."),
+    ("Run the seed script before the migrations.", "Run the migrations before the seed script."),
+    ("find() returns -1 when nothing is found.", "find() returns 1 when nothing is found."),
+])
+def test_a_corrected_lesson_is_not_taken_for_the_old_one(ws: Path, old: str, new: str) -> None:
+    store = store_for(ws)
+    store.add({"mode": "code", "text": old, "kind": "person", "trust": "person", "evidence": {}})
+    assert store.similar(new, "code", "person") is None
+    same = store.similar(old, "code", "person")
+    assert same is not None and same["id"] == "L1"
+
+
+def test_a_full_disk_at_the_end_does_not_cost_a_run_its_result(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def full(self: LessonStore, lesson: dict[str, Any]) -> str:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(LessonStore, "add", full)
+    events: list[dict[str, Any]] = []
+    r = Agent(Model(explore_fix(ws)), ws, Config(), listeners=[lambda lb, row: events.append(row)]).run("Where is parse_config?")
+    assert r.status == DONE and r.answer == "It is at src/app.py:4."
+    assert any(e.get("name") == "lesson_failed" and "No space left" in str(e.get("reason")) for e in events)
+
+
+def test_a_damaged_store_does_not_stop_a_run(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "T", "kind": "person", "trust": "person", "evidence": {}})
+    store.path.write_bytes(store.path.read_bytes() + b"\xff\n")
+    assert Agent(Model(["It is at src/app.py:4."]), ws, Config()).run("q").status == DONE
+
+
+@pytest.mark.parametrize("odd", ["\u2028", "\x85", "\ud83d"])   # two line breaks that are no newline, and half of an emoji
+def test_a_lesson_can_be_read_back_whatever_its_evidence_holds(ws: Path, odd: str) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "T", "kind": "person", "trust": "person", "evidence": {"problem": f"one{odd}two"}})
+    assert [x["evidence"]["problem"] for x in store.all()] == [f"one{odd}two"]
+
+
+def test_a_line_that_cannot_be_read_is_skipped_and_kept(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "A", "kind": "person", "trust": "person", "evidence": {}})
+    bad = b'{"id": "L2", "text": "one comma too many",}\n{"id": "L3", "text": "caf\xe9"}\n{"id": "L4", "text": "no mode and no status"}\n'
+    store.path.write_bytes(store.path.read_bytes() + bad)
+    Agent(Model(["It is at src/app.py:4."]), ws, Config()).run("q")       # uses and counts the other one ...
+    assert [(x["id"], x["done"]) for x in store.all()] == [("L1", 1)]
+    assert bad in store.path.read_bytes()                                   # ... and erases nothing a person may still repair
+    assert store.add({"mode": "explore", "text": "B"}) == "L5"              # nor gives its id away
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+@pytest.mark.parametrize("fails", ["the agent's own check", "the end check"])
+def test_the_writer_and_the_list_get_the_end_of_a_long_check_output(ws: Path, fails: str, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_harness.cli import main
+    (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
+    (ws / "verify.py").write_text("import sys\nsys.path.insert(0, 'src')\nimport money\nfor i in range(60):\n    print(f'case {i} is fine')\n"
+                                  "assert money.fee() == 500, 'the fee must be whole cents'\n")
+    first = "Done: src/money.py:2" if fails == "the end check" else calls(call("check"))
+    m = Model([first, calls(call("read", path="src/money.py")), calls(call("edit", path="src/money.py", old="4.99", new="500")), "Done: src/money.py:2"])
+    assert Agent(m, ws, Config(mode="code", check="python3 verify.py")).run("Raise the fee.").status == DONE
+    assert "the fee must be whole cents" in m.writer_calls[0][0].text
+    assert main(["lessons", "list", "--dir", str(ws)]) == 0 and "the fee must be whole cents" in capsys.readouterr().out
+
+
+def test_only_files_that_were_there_can_make_a_lesson_out_of_date(ws: Path) -> None:
+    for text in ("The pages use Next.js and Node.js 22.", "Do not add a setup.py here.", "parse_config lives in src/app.py, not in setup.py."):
+        Agent(Model(explore_fix(ws), lesson=text), ws, Config()).run("Where is parse_config?")
+
+    def usable() -> list[str]:
+        return sorted(x["id"] for x in store_for(ws).select("q", "explore", ws, use_unapproved=True))
+
+    assert usable() == ["L1", "L2", "L3"]          # names of products, and of a file that must not be there
+    (ws / "src" / "app.py").unlink()
+    assert usable() == ["L1", "L2"]
+
+
+def test_passwords_as_people_write_them_are_removed_and_ordinary_text_stays() -> None:
+    raw = ["DB_PASS=hunter2", "export SMTP_PASS='hunter2'", "passphrase: hunter2", "redis://:hunter2@cache:6379/0", "mysql --password hunter2 shop",
+           "the password of the test database is hunter2"]
+    assert "hunter2" not in redact("\n".join(raw)) and redact("\n".join(raw)).count("[REDACTED]") == len(raw)
+    plain = "PASS: test_fee, TESTS_PASSED = 12, the password is required, http://localhost:80/a@b, --password-file x"
+    assert redact(plain) == plain
+
+
+def screen(ws: Path, model: Model, **config: Any) -> str:
+    """What a person sees of one run in the terminal."""
+    out = io.StringIO()
+    Agent(model, ws, Config(**config), listeners=[TerminalView(out, color=False)]).run("Where is parse_config?")
+    return out.getvalue()
+
+
+def test_the_person_is_told_when_failed_runs_switch_lessons_off(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "parse_config lives in src/app.py.", "kind": "person", "trust": "person", "evidence": {}})
+    store.add({"mode": "code", "text": "B", "kind": "person", "trust": "person", "evidence": {}, "from_lessons": ["L1"]})   # goes to review
+    seen = [screen(ws, Model(["No reference."] * 2), check_rounds=1) for _ in range(3)]
+    assert "not used any more" not in seen[1] and "not used any more: L1, L2." in seen[2]
+
+
+def test_a_correction_that_was_lost_is_told_and_a_lesson_from_a_check_is_not(ws: Path) -> None:
+    class NoWriter(Model):
+        def complete(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
+            if system.startswith(WRITER):
+                raise ModelError("rate limit")
+            return super().complete(system, messages, tools)
+
+    assert "No lesson written" not in screen(ws, NoWriter(explore_fix(ws)))
+    box: list[Agent] = []
+
+    def first(_: object) -> Reply:
+        box[0].steer("Message from the person: config paths are relative to src/.")
+        return calls(call("list"))
+
+    out = io.StringIO()
+    box.append(Agent(NoWriter([first, "It is at src/app.py:4."]), ws, Config(), listeners=[TerminalView(out, color=False)]))
+    box[0].run("q")
+    assert "No lesson written: rate limit" in out.getvalue()
+
+
+def test_lessons_that_are_known_already_or_off_are_told(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert [("Known already" in screen(ws, Model(explore_fix(ws)))) for _ in range(2)] == [False, True]
+    monkeypatch.setenv("HARNESS_HOME", str(ws / ".h"))
+    assert "Lessons are off for this run" in screen(ws, Model(["It is at src/app.py:4."]))
+
+
+def test_none_is_no_lesson_however_it_is_marked_but_can_begin_one(ws: Path) -> None:
+    for reply in ("Nothing here would help a later task.\n\nNONE", "**NONE**", "None."):
+        Agent(Model(explore_fix(ws), lesson=reply), ws, Config()).run("Where is parse_config?")
+        assert store_for(ws).all() == []
+    Agent(Model(explore_fix(ws), lesson="None is a valid result of parse_config."), ws, Config()).run("Where is parse_config?")
+    assert len(store_for(ws).all()) == 1
+
+
+def test_a_lesson_in_another_script_is_chosen_by_its_words(ws: Path) -> None:
+    fill(ws)
+    store_for(ws).add({"mode": "explore", "text": "Парсер настроек живёт в папке app.", "kind": "person", "trust": "person", "evidence": {}})
+    m = Model(["It is at src/app.py:4."])
+    Agent(m, ws, Config()).run("Где живёт парсер настроек?")
+    assert "Парсер" in m.systems[0]
+
+
+def test_show_writes_hidden_characters_out(ws: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_harness.cli import main
+    store_for(ws).add({"mode": "explore", "text": "T", "kind": "check_then_fixed", "trust": "outside", "evidence": {"problem": "a\u202eb"}})
+    assert main(["lessons", "show", "L1", "--dir", str(ws)]) == 0
+    out = capsys.readouterr().out
+    assert "\u202e" not in out and "U+202E" in out

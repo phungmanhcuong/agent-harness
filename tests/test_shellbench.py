@@ -61,6 +61,7 @@ def test_time_of_a_part_cut_by_a_crash_is_kept(ws: Path) -> None:
 @pytest.mark.parametrize("path, test", [
     ("tests/test_cart.py", True), ("src/app_test.go", True), ("web/cart.spec.ts", True), ("web/cart.test.js", True),
     ("test/helpers.rb", True), ("conftest.py", True), ("src/app.py", False), ("docs/testing.md", False), ("src/contest.py", False),
+    ("shop/tests.py", True), ("test.py", True), ("src/CartTest.java", True), ("Tests/Cart.cs", True), ("Shop.Tests/Cart.cs", True), ("cart_spec.rb", True),
 ])
 def test_what_looks_like_a_test_file(path: str, test: bool) -> None:
     assert looks_like_test(path) is test
@@ -78,3 +79,27 @@ def test_status_line_shows_time_cost_and_changed_tests(ws: Path, tmp_path: Path,
     err = capsys.readouterr().err
     status = next(line for line in err.splitlines() if line.startswith("[done]"))
     assert " s, " in status and "Test files changed by the agent: tests/test_app.py" in err
+
+
+def test_the_end_shows_the_last_lines_of_the_check(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The exit code can hide that no test ran, or that tests failed: `pytest | tail` ends with the code of tail."""
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps(["Done."]))
+    check = "printf 'F\\nRan 1 test in 0.001s\\n\\nFAILED (failures=1)\\n' | tail -3"
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", check]) == 0
+    assert "Ran 1 test in 0.001s\n    FAILED (failures=1)\n" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name, check", [("check.sh", "sh check.sh"), ("package.json", "true")])
+def test_a_change_to_what_the_check_runs_is_named(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, check: str) -> None:
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps([{"tool_calls": [{"name": "write", "args": {"path": p, "content": "exit 0\n"}} for p in (name, "src/other.py")]}, "Done."]))
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", check]) == 0
+    assert f"Files that decide what the check does were changed: {name}." in capsys.readouterr().err
+
+
+def test_a_blank_check_is_no_check(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps(["Done."]))
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--check", " "]) == 0   # --check "$TESTS " with TESTS not set
+    assert "nothing verified this run" in capsys.readouterr().err

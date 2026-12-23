@@ -7,12 +7,18 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .messages import Message
+
+try:
+    import fcntl
+except ImportError:   # not on Windows: no lock between processes there
+    fcntl = None  # type: ignore[assignment]
 
 Listener = Callable[[str, dict[str, Any]], None]
 
@@ -82,8 +88,10 @@ class Loaded:
     failure_commit: str | None = None                           # the snapshot at the first failed check
     fix_paths: list[str] = field(default_factory=list)          # files edited after the first failed check        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
-    checkpoints_stopped: str = ""   # why snapshots stopped after the first one, if they did: later changes are not known
+    outside: set[str] = field(default_factory=set)   # of these, the ones that show what changed while no step of the run was working
+    checkpoints_stopped: str = ""   # why snapshots stopped, if they did: later changes are not known
     undone: bool = False
+    working: bool = False   # cut off while a step or the end check could be changing files
 
 
 def _row(raw: bytes) -> dict[str, Any]:
@@ -111,6 +119,22 @@ def _row(raw: bytes) -> dict[str, Any]:
     elif kind == "event" and row.get("name") == "fetched" and not (isinstance(row["urls"], list) and all(isinstance(u, str) for u in row["urls"])):
         raise ValueError("urls is not a list of texts")
     return row
+
+
+@contextmanager
+def alone(record: Path) -> Iterator[None]:
+    """Work on a run's record as the only process: a ValueError if another one is working on it. The system takes the lock
+    back when a process ends, however it ends, so a killed run can go on at once."""
+    with record.open("r+b") as f:
+        if fcntl is not None:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("this run is still going, in another terminal or program. Follow it with `harness watch RUN_DIR`, or "
+                                 "stop it first with `harness say RUN_DIR --stop`") from None
+            except OSError:
+                pass   # a disk without such locks
+        yield
 
 
 def repair(path: Path) -> None:
@@ -158,7 +182,16 @@ def load(path: Path) -> Loaded:
             elif kind == "end":
                 out.end = row
             if kind == "event" and row.get("name") == "checkpoint" and isinstance(row.get("commit"), str):
+                out.undone = False   # the run went on after an undo: it can be undone again
                 out.checkpoints.append(row["commit"])
+                if row.get("own") is False:
+                    out.outside.add(row["commit"])
+            if ((kind == "event" and (row.get("name") == "approval" or (row.get("name") == "tool_start" and row.get("tool") in ("edit", "write", "shell", "check"))))
+                    or (kind == "message" and row["message"].get("role") == "assistant" and not row["message"].get("tool_calls"))):
+                out.working = True
+            elif ((kind == "event" and row.get("name") == "checkpoint" and row.get("own") is not False)
+                  or (kind == "message" and row["message"].get("role") == "user")):   # the model is asked again: the step or the end check is over
+                out.working = False
             if kind == "event" and row.get("name") in ("check_failed", "self_check_failed") and out.failure_commit is None:
                 out.failure_commit = out.checkpoints[-1] if out.checkpoints else None
                 failed_yet = True
@@ -169,10 +202,13 @@ def load(path: Path) -> Loaded:
                 p = os.path.normpath(paths_by_call[str(row.get("id"))])
                 if p not in out.fix_paths:
                     out.fix_paths.append(p)
-            if kind == "event" and row.get("name") == "checkpoints_off" and out.checkpoints:
+            if kind == "event" and row.get("name") == "checkpoints_off":
                 out.checkpoints_stopped = str(row.get("reason", "")) or "unknown reason"
             if kind == "event" and row.get("name") == "undone":
-                out.undone = True
+                # The files are as they were before the run. If it goes on, its changes are counted from there.
+                out.undone, out.failure_commit, failed_yet = True, None, False
+                for known in (out.checkpoints, out.outside, out.changed, out.fix_paths, out.check_failures):
+                    known.clear()
             if kind == "event" and row.get("name") == "question" and re.fullmatch(r"q\d{1,9}", str(row.get("id", ""))):
                 out.questions = max(out.questions, int(str(row["id"])[1:]))
             if kind == "event" and row.get("name") == "lessons_used" and isinstance(row.get("ids"), list):

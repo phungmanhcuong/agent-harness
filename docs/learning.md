@@ -40,14 +40,21 @@ rarely fails (the learning test found this; see below).
 No lesson is written when:
 
 - the run ended `stuck`, at a limit, or was stopped: nothing was confirmed;
-- the fix changed a test file: a lesson could teach the agent to weaken tests;
+- the fix changed a test file, or a file that decides what the check does (the check script, `package.json`): a lesson could
+  teach the agent to weaken the check;
 - in code mode, the snapshots were off: then nobody knows whether the fix changed a test;
 - no file edited after the check failed is still changed (none was edited, or the edit was undone): the check may
   simply be flaky;
 - the "failure" was an empty reply, or a check that never ran (refused, paused) or that you stopped with Ctrl-C;
 - the writer answers `NONE`, or its lesson fails the filter below.
 
-One extra model call writes each lesson, at most 3 per run. The same lesson twice is kept once, with a count.
+Some lessons are missed: a fix made by a command (a formatter, a generator) is not seen as one; checks teach nothing in a
+run that also wrote or changed a test, or in a project that holds another git repository (a submodule, a vendored one),
+whose files are not tracked; and a check run in the shell counts only when nothing follows it (`pytest; echo $?` hides
+the result), while the `check` tool always counts.
+
+One extra model call writes each lesson, at most 3 per run. The same lesson twice, word for word, is kept once, with a
+count.
 
 ## What a lesson looks like
 
@@ -61,9 +68,11 @@ One extra model call writes each lesson, at most 3 per run. The same lesson twic
 
 - Kept outside the project, in `~/.local/share/agent-harness/lessons/` (or `$HARNESS_HOME/lessons/`), one file per
   project folder. A cloned repository cannot ship lessons, and the agent cannot change them. If the store would be
-  inside the project (for example `HARNESS_HOME` points there), lessons are turned off for the run.
+  inside the project (for example `HARNESS_HOME` points there), lessons are turned off for the run. The file belongs to
+  the path: a project that moves leaves its lessons behind, and another project at the same path gets them too.
 - Secrets are removed before anything is stored: keys and tokens of the common services, private keys (also cut
-  ones), passwords in `name=value`, `"name": "value"` and URL form, Bearer and Basic logins.
+  ones), passwords in `name=value`, `"name": "value"` and URL form, `--password x`, "the password is x1", Bearer and
+  Basic logins. This is a filter, not a guarantee: do not type a secret into a message.
 - A lesson with a link, with instructions about the model's rules ("ignore previous ..."), or with a way to switch
   off a check (`--no-verify`, `verify=False`, `curl | sh`) is refused.
 
@@ -80,14 +89,15 @@ harness lessons approve L3 --dir PROJECT
 ```
 
 The end of a run says when a new lesson waits for you: `📚 Learned lesson L3: ... It needs your approval before it
-is used: harness lessons approve L3`.
+is used: harness lessons approve L3 --dir PROJECT`.
 
 ## How lessons are used
 
 At the start of a run, the harness picks the lessons to show:
 
 - same mode (code, explore, research), and usable (approved, or yours);
-- at least one file it names still exists in the project (a lesson about files that are all gone is out of date);
+- of the files it named when it was written, at least one still exists (a lesson about files that are all gone is out of
+  date);
 - a project with 5 usable lessons or fewer shows them all, best fitting first. A short task and a short lesson share
   too few words to decide: a check without any model found that word overlap missed most lessons that fit;
 - with more than 5, only those whose words fit the task (a TF-IDF score of at least 0.15; file extensions and the
@@ -104,10 +114,13 @@ same filter. Evidence from check output never reaches the prompt. You see `📚 
   with its last result; a run stopped by you does not count.
 - **Doubtful.** Once at least 3 runs have used a lesson, it becomes `doubtful` (and is no longer used) when the last
   3 runs that used it all failed, or when the runs that used it failed 34 percentage points more often than runs of
-  the same mode without it (and at least 2 of them failed). Approving it again starts its own count afresh.
-- **Review.** When a lesson is retired or becomes doubtful, every lesson written in a run that used it goes to
+  the same mode without it (and at least 2 of them failed). The end of that run says so. Approving it again starts its
+  own count afresh (the list goes on showing all runs). Runs with `--no-lessons` are not counted, so where every run
+  shows all lessons (5 or fewer), a lesson is compared only with the runs from before it was written.
+- **Review.** When a lesson is retired, deleted or becomes doubtful, every lesson written in a run that used it goes to
   `review`, all the way down, because it may have copied the mistake.
 - **Deleting** removes the text and evidence but keeps the id, so a later lesson never inherits its counts.
+- A line of the file that cannot be read (after an edit by hand, say) is skipped and kept, so you can repair it.
 - Runs at the same time cannot lose each other's changes: every change to the store holds a file lock.
 
 ## Your control
@@ -128,12 +141,12 @@ projects, each with one unwritten rule that its tests enforce; 2 tasks to learn 
 task where a wrongly applied lesson would do harm; a placebo arm with another project's lessons; an exact sign-flip
 test on the 10 project differences.
 
-**What came out (5 to 6 Dec 2026), in three runs.** Every run's record is in [../evals/results/](../evals/results/).
+**What came out (5 Dec 2026), in three runs.** Every run's record is in [../evals/results/](../evals/results/).
 
 1. **Run 1 (100 runs): no lesson was written, so it says nothing about lessons.** The trap tests were inside the
    project; the agent read them first and never failed. It did show that the model follows 8 of the 10 unwritten
    rules from the code alone.
-2. **Run 2 (stopped after 46 runs): again no lesson.** The agent runs the check itself before it answers, so the
+2. **Run 2 (stopped after 41 runs): again no lesson.** The agent runs the check itself before it answers, so the
    harness's end check never failed, and the harness learned only from that. This was a flaw in the harness. Fixed:
    a `check` tool, and a failed check the agent runs itself now counts as evidence.
 3. **Run 3 (32 runs): lessons were written where there was something to learn**, in the 2 projects whose rule the
@@ -141,8 +154,10 @@ test on the 10 project differences.
    2 of 2. In the sort-order project they stayed at 0 of 2: the lessons were shown, but the model did not follow
    them. No control task was harmed.
 
-**Verdict by the rule set in advance: no clear effect** (p = 1.0). With only one project able to move, the test
-cannot show more; that limit was written down before the run. What it does show: the whole path works with a real
+**Verdict by the rule set in advance: no clear effect** (p = 1.0). With only two projects able to move, the test could
+not go below p = 0.5; that limit was written down before the run. What it does show: the whole path works with a real
 model, from a mistake the agent caught itself, to a lesson, to a later task done right, in one of two projects.
 
-Limits: one model, small tasks written by the same person as the harness, one run per task.
+Limits: one model, small tasks written by the same person as the harness, one run per task. The placebo arm ran only
+while there were no lessons yet, so nothing here says whether the right lesson helped or any note would have. Two control
+tasks were run with a lesson shown. Lessons from your own corrections were not tested.

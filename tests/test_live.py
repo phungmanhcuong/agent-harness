@@ -66,10 +66,25 @@ def test_the_terminal_shows_thinking_tools_results_and_the_check(ws: Path) -> No
     lines = text.splitlines()
     assert "💭 I look for the definition." in lines
     assert any(line.startswith("▶ search ") and "def parse_config" in line for line in lines)
-    assert "  ✓ 1 match (0.0 s)" in lines
+    assert any(line.startswith("  ✓ 1 match (") for line in lines)
     assert any(line.startswith("✗ The harness's check failed") for line in lines) and any("src/app.py:99" in line for line in lines)
     assert "Task: Where is parse_config?" in lines[0]
     assert "\x1b[" not in text   # no colour codes when colour is off
+
+
+def test_whoever_watches_sees_the_warnings_of_the_end(ws: Path) -> None:
+    rows: list[tuple[str, dict[str, Any]]] = []
+    steps: list = [calls(call("write", path="tests/test_new.py", content="def test(): pass\n")), "Done."]
+    Agent(FakeModel(steps), ws, Config(mode="code"), listeners=[lambda label, row: rows.append((label, row))]).run("q")
+    end = render(rows).split("✅ Done")[1]
+    assert "Test files changed by the agent: tests/test_new.py." in end and "nothing verified this run" in end
+
+
+def test_the_terminal_shows_why_the_check_failed(ws: Path) -> None:
+    out = io.StringIO()
+    config = Config(mode="code", check="echo noise; echo 'E  assert 4 == 5'; false", check_rounds=1, unsafe_shell=True)
+    Agent(FakeModel(["Done.", "Done."]), ws, config, listeners=[TerminalView(out)]).run("q")
+    assert "\n      E assert 4 == 5\n" in out.getvalue() and "command output" not in out.getvalue()
 
 
 def test_quiet_shows_nothing_and_verbose_shows_whole_results(ws: Path) -> None:

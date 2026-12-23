@@ -20,19 +20,24 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..workspace import outside_program
 from . import SHELL, Context, Tool, ToolError, params
 
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
+CHECK_TIMEOUT = 600   # for the check command
 MAX_OUTPUT = 30_000
 # Variables with these words in the name are not passed to the command.
-SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "COOKIE", "SESSION", "DSN")
+SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "COOKIE", "SESSION", "DSN", "WEBHOOK")
 SECRET_NAME = re.compile(r"AUTH(?!OR(?:_|$))|_PWD$|^(NETRC|KUBECONFIG|DOCKER_CONFIG)$")   # GIT_AUTHOR_NAME stays; AUTHORIZATION goes
 SECRET_PREFIXES = ("AWS_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_", "GOOGLE_", "AZURE_", "SSH_")
 # Read access to these is denied inside the sandbox (best effort; the home folder as a whole stays readable).
 SECRET_PATHS = (".ssh", ".aws", ".gnupg", ".netrc", ".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile",
                 ".profile", ".config/gh", ".config/gcloud", ".claude", ".claude.json", ".docker/config.json",
-                ".npmrc", ".pypirc", ".kube", ".git-credentials", "Library/Keychains", "Library/Cookies")
+                ".npmrc", ".pypirc", ".kube", ".git-credentials", "Library/Keychains", "Library/Cookies",
+                ".config/git/credentials", ".azure", ".terraform.d/credentials.tfrc.json", ".cargo/credentials.toml", ".cargo/credentials",
+                ".pgpass", ".codex", ".gemini", ".cache/huggingface/token", ".cache/huggingface/stored_tokens",
+                ".local/share/uv/credentials", ".config/containers/auth.json")
 
 
 _URL_WITH_PASSWORD = re.compile(r"://[^/@\s]+@")   # user:password@ or token@ before the host
@@ -81,14 +86,25 @@ def sandbox_kind() -> str:
     return name if ok else ""
 
 
+def sandbox_program(root: Path) -> str | None:
+    """The full path of the sandbox program. ToolError when the first one on the PATH is in the project."""
+    name = sandbox_trial(sys.platform)[0]
+    program = outside_program(name, root)
+    if program != shutil.which(name):
+        raise ToolError(f"the {name} found first on the PATH is inside the project, where the agent can write, so the shell tool "
+                        "is off. Take that folder off the PATH.")
+    return program
+
+
 def _git_dirs(root: Path, limit: int = 200) -> list[Path]:
-    """The .git folders (or files) under root, the top one first. bwrap protects by mounting, so they must be listed."""
+    """The .git folders (or files) and the .harness folders under root, the top ones first. bwrap protects by mounting, so
+    they must be listed. A .harness that is a link is left out: bwrap cannot mount onto a link."""
     found: list[Path] = []
     for folder, dirs, files in os.walk(root):
         for name in [*dirs, *files]:
-            if name.casefold() == ".git":
+            if name.casefold() == ".git" or (name.casefold() == ".harness" and not (Path(folder) / name).is_symlink()):
                 found.append(Path(folder) / name)
-        dirs[:] = [d for d in dirs if d.casefold() != ".git" and d not in ("__pycache__", ".harness")]
+        dirs[:] = [d for d in dirs if d.casefold() not in (".git", ".harness") and d != "__pycache__"]
         if len(found) >= limit:
             break
     return found[:limit]
@@ -143,6 +159,7 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         ]
         # The records of other runs are not readable; the run's own folder (large tool results) is.
         rules.append(f"(deny file-read* (subpath {_q(cwd / '.harness' / 'runs')}))")
+        rules.append('(deny file-read* (regex #"/\\.[hH][aA][rR][nN][eE][sS][sS]/[rR][uU][nN][sS](/|$)"))')   # also of a project below this one
         if run_dir is not None:
             rules.append(f"(allow file-read* (subpath {_q(run_dir)}))")
         if not net:
@@ -164,21 +181,26 @@ def sandbox_command(command: str, cwd: Path, write_roots: tuple[Path, ...], tmp:
         resolver = _resolver() if net else None
         if resolver is not None:
             argv += ["--ro-bind", str(resolver), str(resolver)]   # name lookups need this one file, not its folder
+        above = [p for p in _secret_paths(home) if p in cwd.parents]   # the project lies in one (~/.codex/worktrees/...): hide the rest of it
+        for p in above:
+            argv += ["--tmpfs", str(p)]
         argv += ["--ro-bind", str(cwd), str(cwd)]   # the workspace may lie under one of the folders just emptied
         for w in (*write_roots, tmp):
             argv += ["--bind", str(w), str(w)]
         for w in write_roots:
-            for g in [w / ".harness", *_git_dirs(w)]:
+            for g in dict.fromkeys([w / ".harness", *_git_dirs(w)]):
                 if g.exists():
                     argv += ["--ro-bind", str(g), str(g)]
+                if g.name.casefold() == ".harness" and (g / "runs").is_dir() and not (g / "runs").is_symlink():
+                    argv += ["--tmpfs", str(g / "runs")]   # records, also those of a project below this one
         # The records of other runs are not readable; the run's own folder (large tool results) is.
         if (cwd / ".harness" / "runs").is_dir():
             argv += ["--tmpfs", str(cwd / ".harness" / "runs")]
             if run_dir is not None and run_dir.is_dir():
                 argv += ["--ro-bind", str(run_dir), str(run_dir)]
         for p in _secret_paths(home):
-            if p.is_symlink():
-                continue   # bwrap cannot mount onto a link; the link's target is in the list as well
+            if os.path.realpath(p) != str(p) or p in above:
+                continue   # bwrap cannot mount onto or below a link; the real path is in the list as well
             if p.is_dir():
                 argv += ["--tmpfs", str(p)]
             elif p.exists():
@@ -208,9 +230,13 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
         if ctx.options.get("unsafe_shell"):
             argv = ["/bin/sh", "-c", command]
         else:
+            program = sandbox_program(ws.root)   # nothing starts one in the project, not even the trial run
             argv = sandbox_command(command, ws.root, ws.write_roots, Path(os.path.realpath(tmp)), bool(ctx.options.get("net")), ws.run_dir)
+            argv[0] = program or argv[0]
         env = clean_env(dict(os.environ))
         env.update({"TMPDIR": str(tmp), "HARNESS": "1"})
+        if not ctx.options.get("unsafe_shell") and ws.root not in Path(os.path.realpath(env.get("UV_CACHE_DIR") or "/")).parents:
+            env["UV_CACHE_DIR"] = str(tmp / "uv-cache")   # uv stops when it cannot write its cache, and the home folder is closed
         # Output goes to a file, not a pipe: a child that outlives the command cannot hold the tool by
         # keeping a pipe open, and a flood of output does not sit in memory.
         with tempfile.TemporaryFile() as out:

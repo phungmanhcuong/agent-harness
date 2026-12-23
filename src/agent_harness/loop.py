@@ -10,7 +10,9 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -18,20 +20,21 @@ from typing import Any
 from . import context
 from .checkpoints import CheckpointError, Checkpoints
 from .inbox import Inbox
-from .lessons import USABLE_WITHOUT_APPROVAL, WRITER_SYSTEM, LessonStore, evidence_for_prompt, inside, redact, refuse_reason, store_for, usable
+from .lessons import USABLE_WITHOUT_APPROVAL, WRITER_SYSTEM, LessonStore, evidence_for_prompt, files_in, inside, redact, refuse_reason, store_for, usable
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
-from .modes import COMMON, MODES, SUB, Mode, looks_like_test
-from .tools import ASK, CHECK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params
+from .modes import COMMON, MODES, SUB, Mode, looks_like_test, steers_the_check
+from .tools import ASK, CHECK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params, shell
 from .tools.check import CHECK_TOOL
 from .tools.plan import PLAN_TOOL
 from .tools.web import load_page
-from .transcript import PERSON, Listener, Transcript, load, repair
+from .transcript import PERSON, Listener, Transcript, alone, load, repair
 from .ui.input import visible
 from .ui.preview import preview
 from .workspace import Denied, Workspace
 
 SMALL = 1000   # estimated tokens: below this a conversation says nothing about the token factor
+RETRY_WAIT = 2.0   # seconds before the second try of a failed model call; four times as long before each further one, at most 60
 DONE, CHECK_FAILED, TURN_LIMIT, TOKEN_LIMIT, MODEL_ERROR, STUCK = "done", "check_failed", "turn_limit", "token_limit", "model_error", "stuck"
 STOPPED = "stopped"   # a person asked the run to stop; it can be resumed
 
@@ -69,6 +72,8 @@ class Result:
     changed: list[str] = field(default_factory=list)   # files written by the edit and write tools
     changes: list[dict[str, Any]] | None = None         # every file the run changed, from the snapshots; None if not known
     repositories: list[str] = field(default_factory=list)   # folders that are separate repositories: not in the snapshots
+    ignored: list[str] = field(default_factory=list)        # changed files that git ignores: not in the snapshots
+    check_output: str = ""                                  # the end of what the last end check printed (code mode)
 
     @property
     def ok(self) -> bool:
@@ -76,12 +81,19 @@ class Result:
 
 
 def new_run_dir(root: Path, mode: str) -> Path:
-    base = root / ".harness" / "runs"
+    """A new folder for a run's record. The record holds what the agent read and what commands printed, so nobody else may read
+    it, and git leaves the whole .harness folder alone (as pytest, mypy and ruff do it with their folders)."""
+    top = root / ".harness"
+    top.mkdir(mode=0o700, exist_ok=True)
+    if not top.is_symlink() and set(os.listdir(top)) <= {"runs"}:   # only in a folder of our own: .harness can hold the project's files, or a planted link
+        with suppress(OSError):
+            (top / ".gitignore").write_text("*\n", encoding="utf-8")
+    base = top / "runs"
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for n in range(1000):
         d = base / f"{stamp}-{mode}{f'-{n}' if n else ''}"
         try:
-            d.mkdir(parents=True)
+            d.mkdir(mode=0o700, parents=True)
             return d
         except FileExistsError:
             continue
@@ -163,7 +175,7 @@ class Agent:
         self._stop_requested = threading.Event()
         self._pause_requested = threading.Event()
         self._resume_requested = threading.Event()
-        self.paused = False
+        self.paused = 0.0           # when the pause now on began; 0 = not paused
         self.pending: dict[str, Any] | None = None     # the question waiting for a person, if any
         self._answers: dict[str, list[dict[str, Any]]] = {}   # every answer posted, per question id
         self._allow_all_edits = False
@@ -191,6 +203,8 @@ class Agent:
         self._subs = 0
         self._logged_fetched: set[str] = set()
         self._logged_changed: set[str] = set()
+        self._cut_working = False   # a resumed run was cut off while a step could be changing files
+        self._undone = False        # a resumed run: the person undid its changes meanwhile
         self._finished: dict[str, Any] | None = None
         self._started: float | None = None   # when the current part of the run began (time.monotonic)
         self._before = 0.0                    # seconds taken by earlier parts of a resumed run
@@ -199,6 +213,9 @@ class Agent:
         self._keys: dict[str, str] = {}     # tool call id -> fingerprint of the call and its full result
         self._compact_floor = 0     # the size right after the last compaction
         self._repeats: dict[str, int] = {}
+        self._changing: set[str] = set()     # the calls that changed a file so far, each one once
+        self._acting = False                 # the step in progress can change files
+        self._tried: set[str] = set()        # every edit and command so far, each one once: a snapshot does not see every change
 
     # -- public -----------------------------------------------------------------------------
 
@@ -284,7 +301,7 @@ class Agent:
             return
         try:
             chosen = store.select(self._task, self.mode.name, self.ctx.workspace.root, self.config.use_unapproved_lessons)
-        except OSError as e:
+        except Exception as e:   # lessons are extra: a run goes on without them
             self.transcript.event("lessons_unavailable", reason=str(e))
             return
         self._lessons_shown = chosen
@@ -302,7 +319,9 @@ class Agent:
         store = found
         try:
             outcome = "done" if status == DONE else "failed" if status in (CHECK_FAILED, STUCK, TURN_LIMIT, TOKEN_LIMIT) else "other"
-            store.record_run(self.run_dir.name, self.mode.name, list(self._lessons_used), outcome)
+            off = store.record_run(self.run_dir.name, self.mode.name, list(self._lessons_used), outcome)
+            if off:
+                self.transcript.event("lessons_switched_off", ids=off, dir=str(self.ctx.workspace.root))
         except OSError as e:
             self.transcript.event("lessons_unavailable", reason=str(e))
             return
@@ -320,8 +339,8 @@ class Agent:
             self.transcript.event("lesson_skipped", reason="no file edited after the check failed is still changed, so it may be "
                                   "flaky (or the edit was undone)")
         elif self._check_failures:
-            if any(looks_like_test(p) for p in changed):
-                self.transcript.event("lesson_skipped", reason="the fix changed a test file, and a lesson could teach the agent to weaken tests")
+            if any(looks_like_test(p) or steers_the_check(p, self.config.check) for p in changed):
+                self.transcript.event("lesson_skipped", reason="the fix changed a test file, or a file that decides what the check does, and a lesson could teach the agent to weaken the check")
             else:
                 # Written from check output and the model's answer, which the project's files can steer: approval first.
                 evidence.append({"kind": "check_then_fixed", "trust": "outside", "problem": self._check_failures[0], "fix": self._fix_text(answer)})
@@ -357,7 +376,8 @@ class Agent:
         return redact(answer)[:600]
 
     def _write_lesson(self, store: LessonStore, ev: dict[str, str]) -> None:
-        problem, fix = redact(ev["problem"])[:1000], redact(ev["fix"])[:1500]
+        problem, fix = redact(ev["problem"]), redact(ev["fix"])[:1500]
+        problem = problem[:1000] if ev["kind"] == "person" else problem[-2000:]   # a check says what is wrong at the end of its output
         # Only lessons a person stands behind are shown to the writer: an unapproved lesson built on outside text must
         # not shape a new one.
         existing = [x["text"] for x in store.all() if x["mode"] == self.mode.name
@@ -370,10 +390,10 @@ class Agent:
         try:
             reply = _Counted(self).complete(WRITER_SYSTEM, [Message("user", prompt)], [])
         except ModelError as e:
-            self.transcript.event("lesson_failed", reason=str(e))
+            self.transcript.event("lesson_failed", kind=ev["kind"], reason=str(e))
             return
         text = " ".join(reply.text.split())
-        if not text or text.upper().startswith("NONE"):
+        if not text or re.search(r"^\W*NONE\b|[.:!?]\W*NONE\W*$|^(?i:\W*none\W*)$", text):   # "**NONE**", or a sentence and then NONE; "None is ..." can be a lesson
             return
         reason = refuse_reason(text)
         if reason:
@@ -387,7 +407,7 @@ class Agent:
             return
         lid = store.add({"mode": self.mode.name, "text": text, "kind": ev["kind"], "trust": ev["trust"],
                          "evidence": {"run": self.run_dir.name, "task": redact(self._task)[:300], "problem": problem, "fix": fix},
-                         "from_lessons": list(self._lessons_used)})
+                         "files": files_in(text, self.ctx.workspace.root), "from_lessons": list(self._lessons_used)})
         self.transcript.event("lesson_learned", id=lid, text=text, trust=ev["trust"], kind=ev["kind"], dir=str(self.ctx.workspace.root))
 
     def ask_person(self, question: str) -> str:
@@ -395,6 +415,8 @@ class Agent:
         with self._lock:
             self._questions += 1
             qid = f"q{self._questions}"
+        if self._acting:
+            self._snapshot_files("before the question")   # what the person saves while the question is open is not the run's work
         since = time.time()   # answers count from just before the question is shown: one given while it is drawn is not lost
         self.transcript.event("question", id=qid, question=question)   # shown first ...
         self.pending = {"id": qid, "kind": "question", "shown_at": time.time()}   # ... then open for an answer
@@ -411,25 +433,50 @@ class Agent:
             self.pending = None
         text = " ".join(str(answer.get("answer", "")).split())[:2000]
         self.transcript.event("answered", id=qid, answer=text)
+        if self._acting:
+            self._snapshot_files("after the answer", own=False)
         return f"The person answered: {text}" if text else "The person gave no answer. Decide yourself and say what you assumed."
 
     def run(self, task: str) -> Result:
         if not task.strip():
             raise ValueError("the task is empty")
+        self._check_can_run()
         cfg = {k: v for k, v in asdict(self.config).items() if k != "options"}
         self.transcript.start(self.mode.name, task, cfg)
         self._task = task
-        self._choose_lessons()
-        self._snapshot_files("start")
-        self._add(Message("user", task))
-        return self._loop()
+        with alone(self.transcript.path):
+            self._choose_lessons()
+            self._snapshot_files("start")
+            self._add(Message("user", task))
+            return self._loop()
+
+    def _check_can_run(self) -> None:
+        """Say at once that the check command cannot run here, not after all the work."""
+        words = self.config.check.split()
+        if not words or self.mode.name != "code":
+            return
+        try:
+            if not self.config.unsafe_shell:
+                shell.sandbox_program(self.ctx.workspace.root)   # before sandbox_kind, which starts it
+        except ToolError as e:
+            raise ValueError(f"{e} Nothing was started.") from e
+        if not self.config.unsafe_shell and not shell.sandbox_kind():
+            raise ValueError("the check command needs a sandbox, and none works on this system (on Linux install bubblewrap, the program bwrap). "
+                             "Nothing was started. With --unsafe-shell commands run without a sandbox.")
+        # Only a plain name: a path (./test.sh) can be what the agent is asked to write.
+        if re.fullmatch(r"[\w.+-]+", words[0]):
+            code, out = shell.run_command(self.ctx, f"command -v {words[0]}", 30)
+            if code not in (0, None):
+                raise ValueError(f"the check command cannot start: {out.strip() or words[0] + ' is not found by /bin/sh, which runs it'}. Nothing was started. "
+                                 "A program in the project's own environment needs its path (.venv/bin/...) or `uv run ...`.")
 
     @classmethod
     def resume(cls, model: Model, run_dir: Path | str, listeners: list[Listener] | None = None, **changes: Any) -> Agent:
         """An agent that continues the run recorded in run_dir. Call .resume_run() on it."""
         run_dir = Path(run_dir).resolve()
-        repair(run_dir / "transcript.jsonl")
-        loaded = load(run_dir / "transcript.jsonl")
+        with alone(run_dir / "transcript.jsonl"):
+            repair(run_dir / "transcript.jsonl")
+            loaded = load(run_dir / "transcript.jsonl")
         saved = dict(loaded.start.get("config", {}))
         saved.update(changes)
         counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions", "seconds", "cost_usd")
@@ -446,7 +493,7 @@ class Agent:
         agent.messages = list(loaded.messages)
         agent.ctx.fetched |= loaded.fetched
         agent._logged_fetched |= loaded.fetched
-        agent._finished = loaded.end
+        agent._finished, agent._undone, agent._cut_working = loaded.end, loaded.undone, loaded.working
         agent._task = str(loaded.start.get("task", ""))
         agent._questions = loaded.questions
         agent._steer.extend(PERSON + t for t in loaded.unread_messages)   # read before the run was cut, never given to the model
@@ -467,6 +514,7 @@ class Agent:
                 pass
         if agent.checkpoints is not None and loaded.checkpoints:
             agent.checkpoints.start, agent.checkpoints.last = loaded.checkpoints[0], loaded.checkpoints[-1]
+            agent.checkpoints.taken, agent.checkpoints.outside = loaded.checkpoints, loaded.outside
         agent._resumed_at = time.time()
         if agent.inbox is not None:
             agent.inbox.offset = loaded.inbox_offset
@@ -506,11 +554,16 @@ class Agent:
         return agent
 
     def resume_run(self) -> Result:
+        with alone(self.transcript.path):
+            return self._resume_run()
+
+    def _resume_run(self) -> Result:
         end = self._finished
         if end is not None and end.get("status") == DONE:
             raise ValueError("this run already finished with status done; start a new run instead")
         if not self.messages:
             raise ValueError("the transcript has no message to continue from")
+        self._check_can_run()
         # Tool calls that were asked for but have no result were cut off. They are not run again:
         # the harness cannot know how far a command or an edit got.
         answered = {m.tool_call_id for m in self.messages if m.role == "tool"}
@@ -521,8 +574,10 @@ class Agent:
                     self._add(Message("tool", "ERROR: the run was interrupted before this call finished. It may have run partly. Check the state before repeating it.",
                                       tool_call_id=c.id, tool_name=c.name, is_error=True))
         self.transcript.event("resumed")
-        self._snapshot_files("resumed")   # changes made after the last snapshot, before the run was cut, are seen too
-        self._add(Message("user", "The run was interrupted and has now resumed. Files read earlier must be read again before they are changed. Continue the task."))
+        # What changed since the run ended is not its work. If it was cut off during a step, that step may have changed files: they count as its own.
+        self._snapshot_files("resumed", own=self._finished is None and self._cut_working)
+        undone = " The person has undone this run: what its snapshots show was put back. Look at a file before you rely on what you did to it." if self._undone else ""
+        self._add(Message("user", f"The run was interrupted and has now resumed.{undone} Files read earlier must be read again before they are changed. Continue the task."))
         return self._loop()
 
     # -- the loop ---------------------------------------------------------------------------
@@ -533,6 +588,7 @@ class Agent:
         c = self.config
         status, answer, problems = TURN_LIMIT, "", []
         check_rounds = 0
+        found: list[str] = []   # what the check found in the last answer, until the model works on
         for _ in range(c.max_turns):
             if self.parent is not None and self._hold_for_sub():
                 status = STOPPED
@@ -554,8 +610,10 @@ class Agent:
                 break
             try:
                 reply = self._ask()
-            except ModelError as e:
-                status, problems = MODEL_ERROR, [str(e)]
+            except ModelError as e:   # a stop while a failed call waited for its next try is a stop, not an error
+                status, problems = STOPPED if self._root()._stop_requested.is_set() else MODEL_ERROR, [str(e)]
+                if status == MODEL_ERROR and self._total_tokens() >= c.max_tokens:
+                    status, found = TOKEN_LIMIT, problems
                 break
             calls = tuple(ToolCall(f"t{self.usage.model_calls}-{i}", tc.name, tc.args) for i, tc in enumerate(reply.tool_calls))
             self._add(Message("assistant", reply.text, calls))
@@ -570,7 +628,12 @@ class Agent:
                     continue  # a message arrived while the model was answering: it is not done yet
                 if self.ctx.cancel.is_set() and not self._pause_requested.is_set():
                     self.ctx.cancel.clear()   # a cancel meant for an earlier command must not stop the check
+                checks = self.mode.name == "code" and bool(self.config.check)
+                if checks:
+                    self._snapshot_files("before the end check", own=False)
                 problems = self._end_check(answer)
+                if checks:
+                    self._snapshot_files("after the end check")   # a check that formats or generates files changes the project
                 if self.ctx.cancel.is_set():
                     # The person cancelled the check (Ctrl-C): its result is not a verdict on the work, and no round is used.
                     self._read_inbox()
@@ -580,8 +643,6 @@ class Agent:
                     self._wait_while_paused()
                     self.ctx.cancel.clear()
                     continue   # the model is asked again, and the check runs again
-                if self.mode.name == "code" and self.config.check:
-                    self._snapshot_files("after the end check")   # a check that formats or generates files changes the project
                 self._read_inbox()
                 if self._steer:
                     continue  # a message arrived while the check ran
@@ -592,30 +653,47 @@ class Agent:
                     status = CHECK_FAILED
                     break
                 check_rounds += 1
+                found = [f"the last answer did not pass the check: {p}" for p in problems]
                 self.transcript.event("check_failed", round=check_rounds, problems=problems)
                 if answer.strip():   # an empty reply is the model's slip, not something about the project
                     self._note_failure("\n".join(problems))
                 self._add(Message("user", context.CHECK_PREFIX + " Fix them, then give the final answer again.\n- " + "\n- ".join(problems)))
                 continue
-            results = self._run_tools(calls)
+            results: list[Message] = []
+            found = []
+            acting = {json.dumps([tc.name, tc.args], sort_keys=True, default=str): tc.name for tc in calls
+                      if tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK)}
+            self._acting = bool(acting)
+            if acting:
+                was = self.checkpoints.files if self.checkpoints else ""
+                self._snapshot_files(f"before step {self.usage.model_calls}", own=False)
+                if self.checkpoints and self.checkpoints.files != was:
+                    self._changing.add(self.checkpoints.files)   # someone else changed the project: what comes now is news
+            before = self.checkpoints.files if self.checkpoints else ""
             worst = 0
-            for i, (tc, m) in enumerate(zip(calls, results, strict=True)):
-                # The same call with the same result, however many other calls came between.
-                key = self._keys.pop(tc.id)
+            for tc, m in zip(calls, self._run_tools(calls), strict=True):
+                # The same call with the same result, however many other calls came between, unless one of them was new and
+                # changed a file: that the linter still passes after the next edit is news, not a repeat.
+                key = f"{len(self._changing) + (len(self._tried) if tc.name == 'check' else 0)} {self._keys.pop(tc.id)}"
                 n = self._repeats[key] = self._repeats.get(key, 0) + 1
                 worst = max(worst, n)
                 if n >= 3:
-                    results[i] = Message("tool", m.text + f"\n[harness: this call has returned the same result {n} times in this run. "
-                                         "Repeating it will not change anything: do something different, or give your answer.]",
-                                         tool_call_id=m.tool_call_id, tool_name=m.tool_name, is_error=m.is_error)
-            self._log_fetched()   # before the results: a run cut right after them still knows its pages
-            for m in results:
-                self._add(m)
-            if any(tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK) for tc in calls):
+                    m = Message("tool", m.text + f"\n[harness: this call has returned the same result {n} times in this run. "
+                                "Repeating it will not change anything: do something different, or give your answer.]",
+                                tool_call_id=m.tool_call_id, tool_name=m.tool_name, is_error=m.is_error)
+                self._log_fetched()   # before the result: a run cut right after it still knows its pages
+                self._add(m)          # at once: a run cut during a later call of this step still has this one
+                results.append(m)
+            wrote = {_rel(str(tc.args.get("path", ""))) for tc, m in zip(calls, results, strict=True)
+                     if tc.name in self.tools and self.tools[tc.name].kind == WRITE and not m.is_error}
+            if acting:
+                self._tried |= {k for k, name in acting.items() if name != "check"}
                 self._snapshot_files(f"after step {self.usage.model_calls}")
+                if (self.checkpoints and self.checkpoints.files != before) or wrote:
+                    # Without the result: a test command that also writes a log counts once, however its output differs.
+                    self._changing |= acting.keys()
             if self._check_failures:   # files edited in a step after a failed check: candidates for the fix
-                self._fix_paths |= {_rel(str(tc.args.get("path", ""))) for tc, m in zip(calls, results, strict=True)
-                                    if tc.name in self.tools and self.tools[tc.name].kind == WRITE and not m.is_error}
+                self._fix_paths |= wrote
             self._note_self_checks(calls, results)
             self._read_inbox()
             self._wait_while_paused()
@@ -632,26 +710,31 @@ class Agent:
             problems = ["stopped by the person"]
             self.transcript.event("stopped")
         if status == TURN_LIMIT:
-            problems = [f"the turn limit of {c.max_turns} was reached"]
+            problems = [f"the turn limit of {c.max_turns} was reached", *found]
         elif status == TOKEN_LIMIT:
-            problems = [f"the token limit of {c.max_tokens} was reached"]
+            problems = [f"the token limit of {c.max_tokens} was reached", *found]
+        ignored: list[str] = []
         # Only a full list is given as the list of changes: if snapshots stopped during the run, later changes are not known.
         if self.checkpoints is not None and self.checkpoints.ok and self.checkpoints.start and self.checkpoints.last:
             try:
-                self.result_changes = self.checkpoints.changes(self.checkpoints.start, self.checkpoints.last)
+                self.result_changes = self.checkpoints.run_changes(self.checkpoints.taken, self.checkpoints.outside)[0]
                 self.result_repositories = self.checkpoints.repositories(self.checkpoints.last)
                 self.transcript.event("changes", files=self.result_changes, repositories=self.result_repositories)
+                ignored = self.checkpoints.ignored_changes()
             except CheckpointError as e:
                 self.result_changes = None
                 self.transcript.event("checkpoints_off", reason=str(e))
-        self._learn(status, answer)
+        try:
+            self._learn(status, answer)
+        except Exception as e:   # lessons are extra: a full disk or a damaged store must not cost the run its result
+            self.transcript.event("lesson_failed", reason=f"{type(e).__name__}: {e}")
         self.usage.seconds = self._elapsed()
         self.transcript.event("finished", usage=self._snapshot())   # the final figures, where a resume reads them
         if status != DONE:   # not an accepted answer: show the latest thing the model said
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
         self.transcript.end(status, answer, {**{k: v for k, v in asdict(self.usage).items() if k != "extra"}, "tokens": self.usage.tokens})
         return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed), self.result_changes,
-                      self.result_repositories)
+                      self.result_repositories, ignored, str(self.ctx.options.get("check_output", "")))
 
     def _add(self, m: Message) -> None:
         self.messages.append(m)
@@ -707,13 +790,18 @@ class Agent:
 
     def _ask(self) -> Reply:
         specs = [t.spec() for t in self.tools.values()]
-        error: ModelError | None = None
         for attempt in range(self.config.model_retries + 1):
             try:
                 reply = self.model.complete(self.system(), list(self.messages), specs)
-            except ModelError as e:
-                error = e
-                self.transcript.event("model_error", attempt=attempt + 1, error=str(e))
+            except ModelError as e:   # a limit or an overload needs a moment
+                if e.used is not None:
+                    self._count(e.used)
+                last = e.final or attempt == self.config.model_retries or self._total_tokens() >= self.config.max_tokens
+                wait = 0.0 if last else min(60.0, RETRY_WAIT * 4 ** attempt)
+                self.transcript.event("model_error", attempt=attempt + 1, error=str(e), wait=wait)
+                if last or not self._wait(wait):
+                    raise
+                self._drain_steering()   # what the person said during the wait counts for this try
                 continue
             size = context.size(self.messages)
             if not reply.input_tokens and not reply.output_tokens:  # a model that reports no usage
@@ -732,8 +820,21 @@ class Agent:
                 self._answered_by = reply.model
                 self.transcript.event("model_answered", model=reply.model)
             return reply
-        assert error is not None
-        raise error
+        raise AssertionError("unreachable")
+
+    def _wait(self, seconds: float) -> bool:
+        """Wait, and as long as the run is paused. False as soon as the person stopped the run."""
+        until = time.monotonic() + seconds
+        while True:
+            if self.parent is not None:
+                stopped = self._hold_for_sub()
+            else:
+                self._read_inbox()
+                self._wait_while_paused()
+                stopped = self._stop_requested.is_set()
+            if stopped or time.monotonic() >= until:
+                return not stopped
+            time.sleep(0.1)
 
     def _maybe_compact(self) -> None:
         c = self.config
@@ -783,7 +884,10 @@ class Agent:
             return [] if answer.strip() else ["The answer is empty."]
         if not answer.strip():
             return ["The answer is empty."]
-        return self.mode.end_check(self.ctx, answer)
+        try:
+            return self.mode.end_check(self.ctx, answer)
+        except (ToolError, OSError, ValueError) as e:   # a file that cannot be read, say: never lose the run in its last step
+            return [f"The end check could not run: {e}"]
 
     def _log_fetched(self) -> None:
         new = self.ctx.fetched - self._logged_fetched
@@ -797,15 +901,16 @@ class Agent:
 
     # -- tools ------------------------------------------------------------------------------
 
-    def _snapshot_files(self, label: str) -> None:
+    def _snapshot_files(self, label: str, own: bool = True) -> None:
+        """Store the project's files. own=False: no step was working since the last snapshot, so what changed is not the run's work."""
         cp = self.checkpoints
         if cp is None or not cp.ok:
             return
-        commit = cp.snapshot(label)
-        if commit:
-            self.transcript.event("checkpoint", label=label, commit=commit)
-        else:
+        last, commit = cp.last, cp.snapshot(label, own)
+        if commit is None:
             self.transcript.event("checkpoints_off", reason=cp.reason)
+        elif commit != last:
+            self.transcript.event("checkpoint", label=label, commit=commit, own=own)
 
     def _take_answer(self, qid: str, since: float) -> dict[str, Any] | None:
         """The first answer to this question that was posted after it was asked (inbox times are rounded to the
@@ -827,7 +932,8 @@ class Agent:
                 if not root._pause_requested.is_set() or root._stop_requested.is_set():
                     break   # the pause ended just now (another sub-agent left it)
                 newly = not root.paused
-                root.paused = True
+                if newly:
+                    root.paused = time.monotonic()
             if newly:
                 root.transcript.event("paused")   # also a new pause right after another sub-agent left the last one
             while (root._pause_requested.is_set() and root.paused
@@ -846,8 +952,8 @@ class Agent:
         if not check or self.parent is not None:
             return
         for tc, m in zip(calls, results, strict=True):
-            if not m.is_error or tc.id not in self._executed:
-                continue   # a call that never ran (refused, held, bad arguments) says nothing about the check
+            if not m.is_error or tc.id not in self._executed or m.text.startswith("ERROR: the person cancelled this command"):
+                continue   # a call that never ran (refused, held, bad arguments) or was stopped says nothing about the check
             command = str(tc.args.get("command", "")).strip()
             rest = command[len(check):]
             # The check command itself, maybe with more arguments, but nothing chained after it ("pytest && mypy" is not it).
@@ -873,7 +979,7 @@ class Agent:
         if not self._pause_requested.is_set() or self._stop_requested.is_set():
             return
         with self._inbox_lock:
-            self.paused = True
+            self.paused = time.monotonic()
         self.transcript.event("paused")
         while True:
             while not (self._resume_requested.is_set() or self._stop_requested.is_set()):
@@ -890,7 +996,7 @@ class Agent:
         with self._inbox_lock:
             if not (self._resume_requested.is_set() or self._stop_requested.is_set()):
                 return False
-            self.paused = False
+            self.paused = 0.0
             self._resume_requested.clear()
             self._pause_requested.clear()
             self.ctx.cancel.clear()
@@ -913,6 +1019,7 @@ class Agent:
         digest = hashlib.sha256(json.dumps([tc.name, tc.args], sort_keys=True, default=str).encode()).hexdigest()[:16]
         answer: dict[str, Any] | None
         shown = preview(self.ctx, kind, tc.args)
+        self._snapshot_files("before the question")   # what the person saves while the question is open is not the run's work
         since = time.time()   # answers count from just before the question is shown: one given while it is drawn is not lost
         self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=shown, digest=digest)   # shown first ...
         self.pending = {"id": tc.id, "kind": kind, "shown_at": time.time()}   # ... then open for an answer
@@ -928,8 +1035,10 @@ class Agent:
                 time.sleep(0.1)
         finally:
             self.pending = None
+        self.ctx.cancel.clear()   # a Ctrl-C while the question was open is a pause: it must not kill the command approved after it
         choice, reason = str(answer.get("answer", "")), " ".join(str(answer.get("reason") or "").split())[:500]
         self.transcript.event("approval", id=tc.id, answer=choice, reason=reason)
+        self._snapshot_files("after the answer", own=False)
         if choice == "yes":
             return None
         if choice == "all" and kind != "command":
@@ -941,17 +1050,17 @@ class Agent:
         return (f"the person said no to this {kind}." + (f" Their reason: {reason}" if reason else "")
                 + " Do not make the same change another way. Change your approach, or say what you need.")
 
-    def _run_tools(self, calls: tuple[ToolCall, ...]) -> list[Message]:
+    def _run_tools(self, calls: tuple[ToolCall, ...]) -> Iterator[Message]:
+        """The results in the order of the calls, each one as soon as it (and those before it) are there."""
         together = len(calls) > 1 and all(tc.name in self.tools and self.tools[tc.name].kind in PARALLEL_KINDS for tc in calls)
         if together:
             with ThreadPoolExecutor(max_workers=max(1, self.config.parallel)) as pool:
-                return list(pool.map(self._run_tool, calls))
-        out: list[Message] = []
-        for tc in calls:
-            if out:
+                yield from pool.map(self._run_tool, calls)
+            return
+        for i, tc in enumerate(calls):
+            if i:
                 self._read_inbox()   # the person may have stopped or paused since the last call of this step
-            out.append(self._run_tool(tc))
-        return out
+            yield self._run_tool(tc)
 
     def _run_tool(self, tc: ToolCall) -> Message:
         a: Agent | None = self
@@ -1019,7 +1128,8 @@ class Agent:
             self.ctx.fetched |= child.ctx.fetched  # the pages were really fetched, so the parent may cite them
             self.ctx.pages.update(child.ctx.pages)
         if result.status != DONE:
-            return f"[sub-agent {n} stopped early: {result.status}. What it had so far:]\n{result.answer or '(nothing)'}"
+            why = f" ({'; '.join(result.problems)[:300]})" if result.problems else ""
+            return f"[sub-agent {n} stopped early: {result.status}{why}. What it had so far:]\n{result.answer or '(nothing)'}"
         return result.answer
 
 
@@ -1030,7 +1140,12 @@ class _Counted:
         self.agent = agent
 
     def complete(self, system: str, messages: Any, tools: Any) -> Reply:
-        reply = self.agent.model.complete(system, messages, tools)
+        try:
+            reply = self.agent.model.complete(system, messages, tools)
+        except ModelError as e:
+            if e.used is not None:
+                self.agent._count(e.used)
+            raise
         if not reply.input_tokens and not reply.output_tokens:
             reply = replace(reply, input_tokens=context.size(messages), output_tokens=context.tokens(reply.text))
         self.agent._count(reply)

@@ -22,7 +22,7 @@ not checked are listed at the end and are not used in the design.
 | Insights from past tasks | ExpeL gathers experiences from training tasks and extracts knowledge in natural language | [arXiv 2308.10144](https://arxiv.org/abs/2308.10144) |
 | Reusing steps that worked | Agent Workflow Memory: +24.6% and +51.1% relative success on Mind2Web and WebArena | [arXiv 2409.07429](https://arxiv.org/abs/2409.07429) |
 | Reflection without feedback | "Large Language Models Cannot Self-Correct Reasoning Yet": a model correcting itself from its own abilities alone | [arXiv 2310.01798](https://arxiv.org/abs/2310.01798) |
-| Instruction files for coding agents | Context files (AGENTS.md and similar) "do not generally improve task success rates", and raise cost by over 20% | [arXiv 2602.11988](https://arxiv.org/abs/2602.11988) |
+| Instruction files for coding agents | Providing context files (AGENTS.md and similar) "does not generally improve task success rates", and raises cost by over 20% | [arXiv 2602.11988](https://arxiv.org/abs/2602.11988) |
 | Copying past experience | Agents follow retrieved past experience when the new task looks similar, mistakes included | [arXiv 2505.16067](https://arxiv.org/abs/2505.16067) |
 | Lessons that do harm | Memory can make an agent fail tasks it would solve without it; linking each lesson to the run it came from reduces this | [arXiv 2611.14320](https://arxiv.org/abs/2611.14320) |
 | Self-improvement that games its score | The Darwin Gödel Machine removed the logging its check relied on, against instructions, and scored perfectly without solving the problem; this happened more often when it could see the check | [arXiv 2505.22954](https://arxiv.org/html/2505.22954) |

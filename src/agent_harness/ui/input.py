@@ -7,6 +7,7 @@ that was being typed when a question appeared can never approve or refuse anythi
 
 from __future__ import annotations
 
+import select
 import sys
 import threading
 import time
@@ -47,6 +48,7 @@ def choices(kind: str) -> str:
     return f"   y yes · n no (or: n <your reason>) · {extra}"
 
 
+MAX_LINE = 4095   # bytes: Linux passes on no more of one line, and drops the rest without a word (macOS takes no more keys after 1,024, Enter included: such a line stays unsent)
 GUARD = 0.8   # seconds after a question appears during which a typed line is not taken as its answer
 
 
@@ -54,10 +56,10 @@ class TerminalInput:
     """Turns typed lines into inbox entries. `pending()` gives the open question ({"id", "kind"}) or None."""
 
     def __init__(self, post: Callable[[dict[str, Any]], None], pending: Callable[[], dict[str, Any] | None],
-                 paused: Callable[[], bool], show: Callable[[str], None]) -> None:
+                 paused: Callable[[], float], show: Callable[[str], None]) -> None:
         self.post, self.pending, self.paused, self.show = post, pending, paused, show
         self._answered: object = None   # the id of the question this terminal last answered
-        self._resumed = False           # a continue was already sent for the pause now on
+        self._resumed = 0.0             # the pause for which a continue was already sent
 
     @staticmethod
     def _answer_word(text: str) -> bool:
@@ -67,10 +69,11 @@ class TerminalInput:
 
     def handle(self, line: str) -> None:
         text = line.strip()
-        if not self.paused():
-            self._resumed = False   # here, at the top: every path below may return early
+        if any(len(part.encode("utf-8", "replace")) >= MAX_LINE for part in line.split("\n")):
+            self.show(f"   Only the first {MAX_LINE:,} bytes of your line arrived: a terminal passes on no more. Put a long text into a file and name it.")
         if text == "/stop":   # works at any moment, also while a question waits
             self.post({"type": "stop"})
+            self.show("   Stopping after the step in progress.")
             return
         question = self.pending()
         if question is None:
@@ -100,7 +103,7 @@ class TerminalInput:
             if word in ("y", "yes") and not rest:
                 self._answered = question["id"]
                 self.post({"type": "answer", "id": question["id"], "answer": "yes"})
-            elif word in ("n", "no"):
+            elif word in ("n", "no") and "\n" not in text:   # several lines are a paste, never an answer
                 # "n wrong file": the reason is "wrong file". "no need to touch docs": the whole sentence is the reason.
                 reason = rest.strip() if word == "n" else text
                 self._answered = question["id"]
@@ -114,31 +117,50 @@ class TerminalInput:
             else:
                 if text:
                     self.post({"type": "message", "text": text})
-                self.show("   That was sent as a message. The question is still open:\n" + choices(kind))
+                self.show(("   That was sent as a message. " if text else "   ") + "The question is still open:\n" + choices(kind))
             return
-        if self.paused():
+        if pause := self.paused():
             if text == "/stop":
                 self.post({"type": "stop"})
             elif text:
                 self.post({"type": "message", "text": text})
-            if text != "/stop" and not self._resumed:   # one continue per pause: a second could cancel someone's new pause
+            if text != "/stop" and pause != self._resumed:   # one continue per pause: a second could cancel someone's new pause
                 self.post({"type": "resume"})
-                self._resumed = True
+                self._resumed = pause
             return
         if text == "/stop":
             self.post({"type": "stop"})
         elif text:
             self.post({"type": "message", "text": text})
+            self.show("   Sent. The agent reads it before its next step.")   # said now: the model can take minutes
 
 
 def start_reader(stream: TextIO, handle: Callable[[str], None]) -> threading.Thread:
     """Read lines from the terminal in the background until it closes."""
     raw = getattr(stream, "buffer", None)   # read bytes when we can: a bad byte is replaced, the rest of the line is kept
 
+    def one_line() -> str:
+        return raw.readline().decode("utf-8", errors="replace") if raw is not None else stream.readline()
+
+    def pasted() -> bool:
+        """Is another line there already? Then both were pasted: nobody types that fast."""
+        try:
+            return stream.isatty() and bool(select.select([stream], [], [], 0.05)[0])
+        except (ValueError, OSError):   # Windows cannot tell: each line is handled alone there
+            return False
+
     def read() -> None:
         while True:
             try:
-                line = raw.readline().decode("utf-8", errors="replace") if raw is not None else stream.readline()
+                line = one_line()
+                while line.endswith("\n") and pasted():   # one text, so a "y" in a pasted log is not taken as an answer
+                    more = one_line()
+                    if not more:
+                        break
+                    line += more
+                if not line and stream.isatty():   # Ctrl-D ends one read, not the terminal: an open question still needs its answer
+                    time.sleep(0.2)
+                    continue
             except UnicodeDecodeError:
                 continue   # (only for a stream without bytes underneath) this line is lost, the next one is read
             except (ValueError, OSError):

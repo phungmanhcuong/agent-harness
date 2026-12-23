@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import re
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
 from evals.analyse import judge, sign_flip_p
 from evals.common import PROJECTS, validate
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "evals" / "results"
 
 
 def test_every_task_of_every_project_is_graded_as_designed() -> None:
@@ -19,9 +25,7 @@ def test_every_task_of_every_project_is_graded_as_designed() -> None:
 
 
 def test_the_placebo_pairs_are_a_fixed_round() -> None:
-    import json
-    from pathlib import Path
-    pairs = json.loads((Path(__file__).resolve().parent.parent / "evals" / "placebo.json").read_text())["pairs"]
+    pairs = json.loads((ROOT / "evals" / "placebo.json").read_text())["pairs"]
     assert sorted(pairs) == sorted(PROJECTS) and sorted(pairs.values()) == sorted(PROJECTS)
     assert all(a != b for a, b in pairs.items())
 
@@ -58,3 +62,12 @@ def test_only_the_last_attempt_of_a_run_counts() -> None:
     rows = [_row("shop_cents", "with", "T1", False, 1), _row("shop_cents", "with", "T1", True, 2)]
     result = judge(rows)
     assert result["runs_counted"] == 1 and result["reruns"] == 1
+
+
+def test_the_documents_state_what_the_records_show() -> None:
+    runs = [[json.loads(x) for x in (RESULTS / d / "runs.jsonl").read_text().splitlines()] for d in ("2026-12-05", "2026-12-05-run2", "2026-12-05-run3")]
+    page = " ".join((ROOT / "docs" / "learning.md").read_text(encoding="utf-8").split())
+    assert [int(n) for n in re.findall(r"\*\*Run \d \((?:stopped after )?(\d+) runs\)", page)] == [len(r) for r in runs]
+    assert f"({sum(len(r) for r in runs)} recorded live runs" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    failed_without = {r["project"] for r in runs[2] if r["arm"] == "without" and not r["passed"]}
+    assert len(failed_without) == 2 and "With only two projects able to move" in page

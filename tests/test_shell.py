@@ -9,6 +9,8 @@ from agent_harness.tools import Context, ToolError
 from agent_harness.tools.shell import SHELL_TOOL, clean_env, run_command, sandbox_command, sandbox_kind
 from agent_harness.workspace import Workspace
 
+from . import conftest
+
 sandboxed = pytest.mark.skipif(not sandbox_kind(), reason="no sandbox-exec or bwrap on this system")
 
 
@@ -41,6 +43,13 @@ def test_runs_in_the_workspace_and_reports_failure(ctx: Context, ws: Path) -> No
 
 
 @sandboxed
+def test_uv_gets_a_cache_that_it_can_write(ctx: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`uv run pytest` stops at once when uv cannot write its cache, and that is in the home folder."""
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    assert run_command(ctx, 'mkdir "$UV_CACHE_DIR" && echo ok > "$UV_CACHE_DIR/x" && cat "$UV_CACHE_DIR/x"') == (0, "ok\n")
+
+
+@sandboxed
 def test_cannot_write_outside_the_workspace(ctx: Context, ws: Path) -> None:
     # Next to the workspace. On Linux this is under /tmp, which the command sees as an empty folder of its
     # own: the write may "work" there, but it must never reach the real disk.
@@ -66,6 +75,18 @@ def test_cannot_write_into_git_or_the_run_folder(ctx: Context, ws: Path) -> None
     assert code != 0 and not (ws / ".harness" / "x").exists()
 
 
+@sandboxed
+def test_the_records_of_a_project_below_this_one_are_closed_for_commands(ctx: Context, ws: Path) -> None:
+    old = ws / "packages" / "a" / ".harness" / "runs" / "old"
+    old.mkdir(parents=True)
+    (old / "transcript.jsonl").write_text("SECRET-OF-AN-OLD-RUN")
+    code, out = run_command(ctx, "cat packages/a/.harness/runs/old/transcript.jsonl")
+    assert code != 0 and "SECRET" not in out
+    code, _ = run_command(ctx, "echo x > packages/a/.harness/x")
+    assert code != 0 and not (ws / "packages" / "a" / ".harness" / "x").exists()
+    assert run_command(ctx, "echo ok > packages/a/code.py && cat packages/a/code.py") == (0, "ok\n")
+
+
 @pytest.mark.skipif(sandbox_kind() != "sandbox-exec", reason="bwrap can only protect a folder that exists")
 def test_cannot_create_git_folder_on_macos(ctx: Context, ws: Path) -> None:
     code, _ = run_command(ctx, "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit")
@@ -89,10 +110,26 @@ def test_secrets_are_not_visible(ctx: Context, monkeypatch: pytest.MonkeyPatch) 
 
 
 @sandboxed
+def test_login_files_of_common_tools_are_not_readable(ctx: Context, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = ws / "home"   # inside the workspace: a home under /tmp would be hidden from the command as a whole
+    monkeypatch.setenv("HOME", str(home))
+    logins = [".config/git/credentials", ".azure/msal_token_cache.json", ".terraform.d/credentials.tfrc.json", ".cargo/credentials.toml",
+              ".pgpass", ".codex/auth.json", ".gemini/mcp-oauth-tokens.json", ".cache/huggingface/token",
+              ".local/share/uv/credentials/credentials.toml", ".config/containers/auth.json"]
+    for name in [*logins, ".cargo/config.toml"]:
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("plain" if name.endswith("config.toml") else "do-not-leak")
+    _, out = run_command(ctx, "cd ~ && cat " + " ".join(logins) + "; cat .cargo/config.toml")
+    assert "do-not-leak" not in out and out.endswith("plain")   # the settings beside a login file stay readable
+
+
+@sandboxed
 def test_no_network_by_default(ctx: Context, site: str) -> None:
-    probe = f"python3 -c \"import urllib.request as u; print(u.urlopen('{site}/x', timeout=5).status)\""
-    code, out = run_command(ctx, probe)
-    assert code != 0 and "200" not in out
+    conftest.PAGES["/x"] = (200, "text/plain", "ok", {})
+    probe = f"python3 -c \"import urllib.request as u; u.urlopen('{site}/x', timeout=5)\""
+    assert run_command(ctx, probe)[0] != 0
+    ctx.options["net"] = True   # the same command works with the network on, so the line above says something
+    assert run_command(ctx, probe)[0] == 0
 
 
 @sandboxed
@@ -110,6 +147,12 @@ def test_long_output_is_cut_in_the_middle(ctx: Context) -> None:
 def test_env_values_with_a_password_in_a_url_are_dropped() -> None:
     env = clean_env({"DATABASE_URL": "postgres://app:s3cret@db/x", "DOCS_URL": "https://example.org/a", "GIT_AUTHOR_NAME": "A"})
     assert env == {"DOCS_URL": "https://example.org/a", "GIT_AUTHOR_NAME": "A"}
+
+
+def test_a_webhook_address_is_dropped() -> None:
+    # Whoever has the address can post to the channel: the address itself is the secret.
+    env = clean_env({"SLACK_WEBHOOK_URL": "https://hooks.example/services/x", "DOCS_URL": "https://example.org/a"})
+    assert env == {"DOCS_URL": "https://example.org/a"}
 
 
 @pytest.mark.skipif(sandbox_kind() != "sandbox-exec", reason="macOS only")

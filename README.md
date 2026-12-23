@@ -18,7 +18,7 @@
 ---
 
 A harness is the program around a language model: it shows the model its tools, runs the tool calls the model asks
-for, keeps the conversation inside the model's memory, and decides what the model may do. This one is about 5,300
+for, keeps the conversation inside the model's memory, and decides what the model may do. This one is about 6,200
 lines of Python with no dependency besides the model client, and it runs Claude through your Claude Code login.
 You can watch every step, guide the agent while it works, approve its changes, and undo them.
 
@@ -27,7 +27,7 @@ You can watch every step, guide the agent while it works, approve its changes, a
 | | |
 |---|---|
 | 🧭 **Three modes** | `explore` a code base, `research` a question on the web, change `code`. Each has its own tools and rules |
-| ✅ **Done means checked** | The run ends only when a check in code passes: the cited lines exist, the quotes are on the fetched pages, or your test command passes |
+| ✅ **Done means checked** | A run counts as done only when a check in code passes: the cited lines exist, the quotes are on the fetched pages, or (with `--check`) your test command passes |
 | 🔒 **Real sandbox** | Shell commands run inside the operating system's sandbox (macOS `sandbox-exec`, Linux `bwrap`): no writes outside the project, no network unless you allow it |
 | 🌐 **Careful web access** | Only public addresses, checked again after every redirect; page text is clearly marked as data, not instructions |
 | 🧠 **Long runs fit** | Big tool outputs go to files; old results are dropped first and summarised only when needed; sub-agents start with a clean slate |
@@ -35,7 +35,7 @@ You can watch every step, guide the agent while it works, approve its changes, a
 | ⏱️ **Time and cost** | Each run reports how long it took and its estimated cost |
 | 👀 **Watch it work** | Every step as one short line while it works; `harness watch` from another terminal; a local web page as an option |
 | ✋ **Step in** | Type a message, pause with Ctrl-C, stop with `/stop`; in code mode it asks before each edit and command when you are there |
-| ↩️ **Undo** | Snapshots of the project (kept outside it) list every change, shell commands included; `harness undo` puts them back |
+| ↩️ **Undo** | Snapshots of the project (kept outside it) list every change, shell commands included (not files that git ignores); `harness undo` puts them back |
 | 📚 **Learns from evidence** | After a failed check that was then fixed, or your correction, it writes a short lesson; you approve, retire or delete them. [Measured, not assumed](docs/learning.md#does-it-help) |
 | 🔎 **Built on a survey** | Designed after reading the source of [16 open-source harnesses](docs/survey.md) |
 
@@ -100,13 +100,13 @@ In a terminal, the agent's steps appear as it works, and in `code` mode it asks 
 ⏸  The agent wants to make this edit:
     -    return round(amount - discount_percent, 2)
     +    return round(amount * (1 - discount_percent / 100), 2)
-   y yes · n no (or: n <your reason>) · a yes to all edits in this run
+   y yes · n no (or: n <your reason>) · a yes to all file changes in this run (edits and new files)
 ```
 
 - Type any line and press Enter: the agent reads it before its next step. While a question is open, a line that is
   an answer (`y`, `n`, `n` with a reason, `a`, `s`) answers it instead.
 - Ctrl-C pauses (Enter continues), `/stop` stops, and a stopped run can be resumed.
-- `--web` also opens a page on this computer with the same steps and buttons; `--yes` asks nothing.
+- `--web` also shows the run on a page on this computer (it prints the address), with buttons; `--yes` asks nothing.
 - At the end: what changed, how to undo it, and any lesson it learned.
 
 More: [working with the agent](docs/ux.md).
@@ -148,7 +148,7 @@ with the harness each choice was taken from: [design](docs/design.md).
 - **code:** read and edit files in the project and run shell commands in the sandbox. Commands cannot write outside
   the project, have no network unless you pass `--net`, and get no environment variables that look like secrets.
 - In every mode, `.git/` and the harness's own `.harness/` folder are never written by a tool; the sandbox also stops
-  shell commands from writing them (unless you pass `--unsafe-shell`).
+  shell commands from changing the ones that are there (unless you pass `--unsafe-shell`).
 
 > [!WARNING]
 > A shell command can still *read* most of your home folder (well-known secret locations such as `~/.ssh` are
@@ -165,7 +165,7 @@ with the harness each choice was taken from: [design](docs/design.md).
 | [Design](docs/design.md) | Each choice, why, and where it came from; the known limits |
 | [Working with the agent](docs/ux.md) | The live view, messages, pause and stop, approvals, plan and questions, undo, the web page |
 | [Learning](docs/learning.md) | How lessons are written, chosen, approved and retired, and whether they help (measured) |
-| [Research](docs/research.md) | The sources behind these designs, each checked, and the review rounds |
+| [Research](docs/research.md) | The sources behind these designs, each checked |
 | [Survey](docs/survey.md) | How 16 open-source harnesses do these things, from their source code |
 | [Security](SECURITY.md) | Safe use, and how to report a problem |
 

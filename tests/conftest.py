@@ -18,6 +18,11 @@ def _lessons_in_a_temporary_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "harness-home"))
 
 
+@pytest.fixture(autouse=True)
+def _no_wait_between_tries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_harness.loop.RETRY_WAIT", 0.0)
+
+
 @pytest.fixture
 def ws(tmp_path: Path) -> Path:
     root = tmp_path / "ws"
@@ -42,7 +47,7 @@ def agent(ws: Path, steps: list, mode: str = "explore", **cfg: object) -> tuple[
     return Agent(model, ws, Config(mode=mode, **cfg)), model  # type: ignore[arg-type]
 
 
-PAGES: dict[str, tuple[int, str, str, dict[str, str]]] = {}
+PAGES: dict[str, tuple[int, str, str | bytes, dict[str, str]]] = {}
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -53,7 +58,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body.encode())
+        self.wfile.write(body.encode() if isinstance(body, str) else body)
 
     def log_message(self, *a: object) -> None:
         pass

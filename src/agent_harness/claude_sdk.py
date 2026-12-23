@@ -12,6 +12,7 @@ import json
 import os
 import tempfile
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from .messages import Message, Reply, ToolCall
@@ -82,6 +83,15 @@ def usage_tokens(usage: Any) -> tuple[int, int]:
     return n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens")
 
 
+def is_final(error: object) -> bool:
+    """Would the same call fail again? True when the client is missing, or when the API refused the request itself (wrong login,
+    too long, unknown model): Claude Code has by then repeated what can be repeated."""
+    status = getattr(error, "api_error_status", None)
+    refused = isinstance(status, int) and 400 <= status < 500 and status not in (408, 409, 429)
+    signed_out = "Not logged in" in str(getattr(error, "result", ""))   # it comes without a status
+    return refused or signed_out or isinstance(error, ImportError) or type(error).__name__ == "CLINotFoundError"
+
+
 # Plus every CLAUDE_CODE_USE_* switch (Bedrock, Vertex, Foundry and whatever comes next).
 OTHER_BILLING = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 
@@ -107,7 +117,7 @@ class ClaudeSDKModel:
         except asyncio.TimeoutError as e:
             raise ModelError(f"no answer from the model within {self.timeout:.0f} s") from e
         except Exception as e:
-            raise ModelError(f"{type(e).__name__}: {e}") from e
+            raise ModelError(f"{type(e).__name__}: {e}", final=is_final(e)) from e
 
     async def _call(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
         from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, query
@@ -120,6 +130,11 @@ class ClaudeSDKModel:
             options = ClaudeAgentOptions(
                 tools=[], system_prompt=_system(system, tools), max_turns=3, setting_sources=[], strict_mcp_config=True,
                 permission_mode="dontAsk", cwd=empty, output_format={"type": "json_schema", "schema": SCHEMA}, model=self.model,
+                # The prompt holds files, pages and command output. Without this, an @/path in them makes Claude Code itself
+                # read that file, outside every rule of this harness, and send it to the model.
+                verbatim_prompts=True,
+                # No session file: Claude Code would keep one per call, each with the whole conversation, in ~/.claude/projects.
+                env={"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1"},
             )
             # Also when the wait is cancelled (a timeout), the SDK's stream and its CLI process are closed
             # here, before the folder goes away.
@@ -130,24 +145,33 @@ class ClaudeSDKModel:
                         answered = m.model
                     if isinstance(m, ResultMessage):
                         result = m
+            except Exception:
+                if result is None:   # the SDK also raises after a result that says what failed: that result is used below
+                    raise
             finally:
                 close = getattr(stream, "aclose", None)
                 if close is not None:
                     await close()
         if result is None:
             raise ModelError("the SDK returned no result message")
-        if result.is_error:
-            raise ModelError(f"the model call failed: {result.subtype} {(result.result or '')[:300]}")
-        data = result.structured_output
-        if data is None and result.result:
-            try:
-                data = json.loads(result.result)
-            except json.JSONDecodeError as e:
-                raise ModelError(f"the answer is not JSON: {result.result[:200]}") from e
-        reply = parse(data)
         inp, out = usage_tokens(result.usage)
         # The SDK prices the call at API rates. On a Claude Code subscription that is an estimate, not a bill.
         cost = result.total_cost_usd if isinstance(result.total_cost_usd, (int, float)) and result.total_cost_usd >= 0 else 0.0
         if not answered and isinstance(getattr(result, "model_usage", None), dict) and result.model_usage:
             answered = ",".join(sorted(result.model_usage))
-        return Reply(reply.text, reply.tool_calls, inp, out, float(cost), answered)
+        used = Reply("", (), inp, out, float(cost), answered)
+        if result.is_error:
+            said = "; ".join(result.errors or []) or result.result or result.subtype
+            raise ModelError(f"the model call failed: {said[:300]}", final=is_final(result), used=used)
+        data = result.structured_output
+        try:
+            if data is None and result.result:
+                try:
+                    data = json.loads(result.result)
+                except json.JSONDecodeError as e:
+                    raise ModelError(f"the answer is not JSON: {result.result[:200]}") from e
+            reply = parse(data)
+        except ModelError as e:
+            e.used = used
+            raise
+        return replace(used, text=reply.text, tool_calls=reply.tool_calls)

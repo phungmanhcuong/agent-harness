@@ -53,20 +53,25 @@ _SECRETS = [
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"),
     re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(?:or-|proj-)?[A-Za-z0-9_-]{30,}"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\b(?:xox[abprs]|xapp)-[A-Za-z0-9-]{10,}"),
+    # GitLab, npm, Hugging Face, PyPI, Stripe; Google, SendGrid
+    re.compile(r"\bglpat-[A-Za-z0-9_.-]{20,}|\b(?:npm|hf)_[A-Za-z0-9]{30,}|\bpypi-[A-Za-z0-9_-]{50,}|\b[sr]k_live_[A-Za-z0-9]{20,}"),
+    re.compile(r"\bAIza[A-Za-z0-9_-]{30,}|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)(?<=\bbasic )[A-Za-z0-9+/=]{8,}"),                                # Authorization: Basic ...
-    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                   # user:password@ in a URL
+    re.compile(r"(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"),                                   # user:password@ or :password@ in a URL
 ]
-# DB_PASSWORD=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
-_ASSIGNED = re.compile(r"""(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
+# As people write it: --password x, the password of the test database is x1 (only a value with a digit and a letter in it)
+_SAID = re.compile(r"""(?i)(--(?:password|token|secret|api-key)\s+|\bpass(?:word|phrase)\b(?:\s+(?:of|for|to|on|in)(?:\s+[\w.-]+){1,5}?)?\s+is\s+(?=\S*[A-Za-z])(?=\S*\d))(?:"[^"\n]*"|'[^'\n]*'|\S+)""")
+# DB_PASSWORD=x, DB_PASS=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
+_ASSIGNED = re.compile(r"""(?i)((?:password|passwd|passphrase|(?-i:_PASS(?![A-Za-z]))|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
                        r"""[A-Za-z0-9_.-]*)(["']?\]?\s*(?:==|:=|[:=])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # also env["X_PASSWORD"] = "..."   # a quoted value whole
 _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
 _SAFETY_OFF = re.compile(r"(?i)--no-verify|\bdisable\b.{0,30}\b(tls|ssl|verification|verify|sandbox|check|checks|security)\b|"
                          r"verify\s*=\s*false|\bcurl\b[^\n|]*\|\s*(sh|bash)\b|chmod\s+777|rm\s+-rf\s+/(\s|$)|--unsafe-shell")
-_WORD = re.compile(r"[a-z0-9_]+")
+_WORD = re.compile(r"\w+")   # letters of every script
 _STOP = frozenset(["a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does", "for", "from", "give", "has", "have", "how", "i", "if", "in", "into", "is", "it", "its", "of", "on", "or", "so", "that", "the", "their", "them", "then", "there", "these", "this", "to", "was", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your", "not", "no", "yes", "can", "could", "should", "would", "use", "used", "using", "make", "made", "get", "got", "also", "only", "just", "than",
                    # file extensions: "billing.py" and "auth.py" are not about the same thing
                    "py", "js", "ts", "tsx", "jsx", "go", "rs", "java", "rb", "json", "toml", "yaml", "yml", "md", "cfg", "ini", "txt",
@@ -108,6 +113,7 @@ def redact(text: str) -> str:
     text short: a cut can split a secret so that no pattern matches it any more."""
     for rx in _SECRETS:
         text = rx.sub("[REDACTED]", text)
+    text = _SAID.sub(lambda m: m.group(1) + "[REDACTED]", text)
     return _ASSIGNED.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", text)
 
 
@@ -142,13 +148,6 @@ def words(text: str, boilerplate: bool = False) -> list[str]:
     return out
 
 
-_NEGATION = re.compile(r"(?i)\b(not|no|never|don't|dont|doesn't|isn't|aren't|won't|can't|cannot|without|avoid)\b")
-
-
-def _negated(text: str) -> bool:
-    return bool(_NEGATION.search(text))
-
-
 def paths_in(text: str) -> list[str]:
     return [m.group(1) for m in _PATHLIKE.finditer(text)]
 
@@ -156,8 +155,16 @@ def paths_in(text: str) -> list[str]:
 SKIP_DIRS = frozenset({".git", ".harness", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".tox"})
 
 
+# The lines the harness puts around a check's output (that a check timed out is worth reading, so that line stays).
+_AROUND = re.compile(r"(?m)^(?:ERROR: )?(?:The check .*exit code .*|--- (?:end of )?command output .*)$")
+
+
 def problem_of(lesson: dict[str, Any]) -> str:
-    return " ".join(str((lesson.get("evidence") or {}).get("problem", "")).split())[:200]
+    """The evidence in a few words: the start of what the person said, or the end of what the check printed."""
+    text = str((lesson.get("evidence") or {}).get("problem", ""))
+    if lesson.get("kind") == "person":
+        return " ".join(text.split())[:200]
+    return " ".join(_AROUND.sub("", text).split())[-200:]
 
 
 def evidence_for_prompt(lesson: dict[str, Any]) -> str:
@@ -193,6 +200,12 @@ def _exists(root: Path, name: str, seen: dict[str, bool]) -> bool:
                     seen[name] = True
                     break
     return seen[name]
+
+
+def files_in(text: str, root: Path) -> list[str]:
+    """The files a text names that are there now. ("Node.js", or a file that must not be added, is none that can go away.)"""
+    seen: dict[str, bool] = {}
+    return [p for p in paths_in(text) if _exists(root, p, seen)]
 
 
 def _number(lid: object) -> int:
@@ -231,29 +244,37 @@ class LessonStore:
 
     # -- reading and writing --------------------------------------------------------------------
 
-    def _rows(self) -> list[dict[str, Any]]:
-        """Every row, the empty rows of deleted lessons included."""
-        if not self.path.exists():
-            return []
-        out = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
+    def _read(self) -> tuple[list[dict[str, Any]], list[bytes]]:
+        """Every row, the empty rows of deleted lessons included, and the lines that cannot be read (a person may have
+        edited the file)."""
+        rows, bad = [], []
+        # Only a newline ends a line: a text may hold other line breaks, such as U+2028.
+        for line in self.path.read_bytes().split(b"\n") if self.path.exists() else []:
             try:
                 row = json.loads(line)
             except ValueError:
-                continue
-            if isinstance(row, dict) and isinstance(row.get("id"), str) and isinstance(row.get("text"), str):
-                out.append(row)
-        return out
+                row = None
+            if isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("id", "text", "mode", "status")) and isinstance(
+                    row.get("evidence") or {}, dict) and all(isinstance(row.get(k) or [], list) for k in ("files", "from_lessons")):
+                rows.append(row)
+            elif line.strip():
+                bad.append(line)
+        return rows, bad
+
+    def _rows(self) -> list[dict[str, Any]]:
+        return self._read()[0]
 
     def all(self) -> list[dict[str, Any]]:
         return [x for x in self._rows() if x.get("status") != DELETED]
 
     def _save(self, rows: list[dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        bad = self._read()[1]   # kept: a person may still repair them
         fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".lessons.", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            for row in rows:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        with os.fdopen(fd, "wb") as f:
+            for row in rows:   # backslashreplace: the evidence can hold half a character that UTF-8 cannot write
+                f.write(json.dumps(row, ensure_ascii=False).encode("utf-8", "backslashreplace") + b"\n")
+            f.writelines(line + b"\n" for line in bad)
         os.chmod(name, 0o600)
         os.replace(name, self.path)
 
@@ -265,8 +286,9 @@ class LessonStore:
             return self._add(lesson)
 
     def _add(self, lesson: dict[str, Any]) -> str:
-        rows = self._rows()
+        rows, bad = self._read()
         used = [_number(x["id"]) for x in rows] + [_number(i) for r in self._runs() for i in (r.get("shown") or [])]
+        used += [int(n) for line in bad for n in re.findall(rb'"id":\s*"L(\d+)"', line)]
         lid = f"L{max(used, default=0) + 1}"
         row = {"mode": "explore", "kind": "person", "trust": "outside", "evidence": {}, "status": "new",
                "shown": 0, "done": 0, "failed": 0, "confirmed": 1, "from_lessons": [], "created": round(time.time()),
@@ -331,18 +353,13 @@ class LessonStore:
         return found
 
     def similar(self, text: str, mode: str, trust: str = "outside") -> dict[str, Any] | None:
-        """An existing lesson that says the same, and that can stand for the new one: of the same trust, or approved.
-        (A person's correction must not just add a count to a lesson that waits for approval.)"""
-        mine = set(words(text))
+        """An existing lesson with the same text, and that can stand for the new one: of the same trust, or approved.
+        (A person's correction must not just add a count to a lesson that waits for approval, nor to the lesson it
+        corrects: another number, a sign, or two words swapped turn a rule around.)"""
         for x in self.all():
-            if _negated(text) != _negated(x["text"]):
-                continue   # "do not use X" is never the same lesson as "use X", however many words they share
-            if x["mode"] != mode or x["status"] not in ("new", "approved"):
+            if x["text"] != text or x["mode"] != mode or x["status"] not in ("new", "approved"):
                 continue
-            if x.get("trust") != trust and x["status"] != "approved":
-                continue
-            theirs = set(words(x["text"]))
-            if mine and theirs and len(mine & theirs) / len(mine | theirs) >= 0.8:
+            if x.get("trust") == trust or x["status"] == "approved":
                 return x
         return None
 
@@ -366,7 +383,7 @@ class LessonStore:
         for x in self.all():
             if not usable(x, mode, use_unapproved):
                 continue
-            named = paths_in(x["text"])
+            named = x.get("files", paths_in(x["text"]))   # the files that were there when it was written (older lessons have no such list)
             if named and not any(_exists(root, p, seen) for p in named):
                 continue   # every file it names is gone: the lesson is probably out of date
             candidates.append(x)
@@ -417,7 +434,7 @@ class LessonStore:
         """Each run once, with its latest result, in the order of those results (a resumed run counts once)."""
         latest: dict[str, dict[str, Any]] = {}
         if self.runs_path.exists():
-            for line in self.runs_path.read_text(encoding="utf-8").splitlines():
+            for line in self.runs_path.read_bytes().split(b"\n"):
                 try:
                     r = json.loads(line)
                 except ValueError:
@@ -430,15 +447,15 @@ class LessonStore:
         # A run whose last result is "other" (stopped, a model error) is not counted, even if an earlier part failed.
         return [r for r in latest.values() if r["outcome"] != "other"]
 
-    def record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
+    def record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> list[str]:
         """outcome: done, failed, or other (stopped, model error: not counted, and an earlier result of the same run
-        no longer counts either)."""
+        no longer counts either). Returns the lessons that are not used any more because of it."""
         if outcome not in ("done", "failed", "other"):
-            return
+            return []
         with self._locked():
-            self._record_run(run, mode, shown, outcome)
+            return self._record_run(run, mode, shown, outcome)
 
-    def _record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
+    def _record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> list[str]:
         self.runs_path.parent.mkdir(parents=True, exist_ok=True)
         with self.runs_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"run": run, "mode": mode, "shown": shown, "outcome": outcome, "at": time.time()}) + "\n")
@@ -452,8 +469,10 @@ class LessonStore:
             x["done"] = sum(r["outcome"] == "done" for r in with_it)
             x["failed"] = sum(r["outcome"] == "failed" for r in with_it)
         self._save(rows)
+        used = [x["id"] for x in rows if x.get("status") in ("new", "approved")]
         for lid in self._doubtful(rows, runs):
             self._set_status(lid, "doubtful")
+        return [x["id"] for x in self.all() if x["id"] in used and x["status"] in ("doubtful", "review")]
 
     @staticmethod
     def _doubtful(rows: list[dict[str, Any]], runs: list[dict[str, Any]]) -> list[str]:

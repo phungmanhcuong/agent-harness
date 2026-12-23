@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 import time
 from collections.abc import Sequence
@@ -42,6 +43,15 @@ def test_check_that_keeps_failing_ends_as_check_failed(ws: Path) -> None:
     assert r.status == CHECK_FAILED and not r.ok and "no path:line" in r.problems[0] and r.usage.model_calls == 4
 
 
+@pytest.mark.parametrize("odd", ["src/secret.py:1", "src/app.py:" + "9" * 5000], ids=["a file nobody may read", "5,000 digits"])
+def test_an_answer_that_breaks_the_end_check_is_sent_back(ws: Path, odd: str) -> None:
+    (ws / "src" / "secret.py").write_text("x = 1\n")
+    (ws / "src" / "secret.py").chmod(0o200)
+    a, model = agent(ws, [f"See {odd}.", ANSWER])
+    assert a.run("q").status == DONE
+    assert "The end check could not run" in model.calls[1][1][-1].text
+
+
 def test_a_tool_that_the_mode_does_not_have_is_refused(ws: Path) -> None:
     a, model = agent(ws, [calls(call("edit", path="src/app.py", old="os", new="sys"), call("shell", command="rm -rf src"),
                                 call("write", path="x.txt", content="x")), ANSWER])
@@ -64,6 +74,14 @@ def test_turn_limit(ws: Path) -> None:
     a, _ = agent(ws, steps, max_turns=3)
     r = a.run("q")
     assert r.status == TURN_LIMIT and r.usage.model_calls == 3 and "turn limit of 3" in r.problems[0]
+
+
+def test_a_limit_right_after_a_failed_check_says_what_the_check_found(ws: Path) -> None:
+    a, _ = agent(ws, ["See src/app.py:99."], max_turns=1)
+    r = a.run("q")
+    assert r.status == TURN_LIMIT and r.problems[1:] == ["the last answer did not pass the check: src/app.py:99: the file has 5 lines"]
+    a, _ = agent(ws, ["See src/app.py:99.", calls(call("list"))], max_turns=2)
+    assert a.run("q").problems == ["the turn limit of 2 was reached"]     # the model was working on it
 
 
 def test_same_calls_again_and_again_end_the_run(ws: Path) -> None:
@@ -237,3 +255,23 @@ def test_empty_task_and_unknown_mode(ws: Path) -> None:
         agent(ws, [])[0].run("  ")
     with pytest.raises(ValueError, match="unknown mode"):
         Agent(FakeModel([]), ws, Config(mode="chat"))
+
+
+def test_run_records_and_snapshots_are_private_and_stay_out_of_git(ws: Path, tmp_path: Path) -> None:
+    import os
+    import subprocess
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+    old = os.umask(0o022)
+    try:
+        r = Agent(FakeModel([calls(call("write", path="new.txt", content="x")), "Done"]), ws, Config(mode="code")).run("q")
+    finally:
+        os.umask(old)
+    store = next((tmp_path / "harness-home" / "snapshots").iterdir())
+    assert [oct(p.stat().st_mode & 0o777) for p in (ws / ".harness", r.run_dir, store)] == ["0o700"] * 3
+    seen = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=ws, capture_output=True, text=True, check=True).stdout
+    assert "new.txt" in seen and ".harness" not in seen
+    (ws / ".harness" / ".gitignore").write_text("")          # the person wants the records in git: that choice is kept
+    Agent(FakeModel(["See src/app.py:4"]), ws, Config()).run("q")
+    assert (ws / ".harness" / ".gitignore").read_text() == ""

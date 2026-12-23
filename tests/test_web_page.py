@@ -35,8 +35,13 @@ def request(web: WebPage, method: str, path: str, body: Any = None, headers: dic
     h = {"Host": host or f"127.0.0.1:{web.port}"}
     h.update(headers or {})
     data = json.dumps(body).encode() if isinstance(body, dict) else body
-    conn.request(method, path, body=data, headers=h)
-    r = conn.getresponse()
+    try:
+        conn.request(method, path, body=data, headers=h)
+        r = conn.getresponse()
+    except ConnectionError:   # a refused request is not read, and closing it then can reset the connection: once more
+        conn.close()
+        conn.request(method, path, body=data, headers=h)
+        r = conn.getresponse()
     out = (r.status, {k.lower(): v for k, v in r.getheaders()}, r.read())
     conn.close()
     return out
@@ -126,6 +131,17 @@ def test_bad_bodies_and_methods(page: tuple[WebPage, Agent]) -> None:
     assert status == 405 and "access-control-allow-origin" not in headers
 
 
+def test_a_long_text_arrives_whole_or_is_refused_never_cut(page: tuple[WebPage, Agent]) -> None:
+    web, agent = page
+    message = "Change the parser. " * 300 + "Never touch the database."
+    assert request(web, "POST", "/message", {"text": message}, good(web))[0] == 204
+    assert request(web, "POST", "/answer", {"id": "q1", "answer": "x" * 2001}, good(web))[0] == 413
+    assert request(web, "POST", "/answer", {"id": "t2-0", "answer": "no", "reason": "x" * 501}, good(web))[0] == 413
+    assert [e["text"] for e in Inbox(agent.run_dir / "inbox.jsonl").read_new()] == [message]
+    assert "maxlength" not in request(web, "GET", "/")[2].decode()   # there a browser cuts a pasted text without a word
+    assert 'if (r.status === 413) { sent("Not sent: this text is too long.")' in request(web, "GET", "/")[2].decode()
+
+
 def test_it_stops_and_the_port_closes(ws: Path) -> None:
     agent = Agent(FakeModel([ANSWER]), ws, Config())
     agent.run("q")
@@ -171,6 +187,17 @@ def test_terminal_only_hints_are_not_sent_to_the_page(ws: Path) -> None:
     assert texts and not any("y yes" in t for t in texts)
     ev = event_for("", {"type": "event", "name": "question", "id": "q1", "question": "Which file?"}, view, lines)
     assert not any("Type your answer" in t for t, _ in ev["lines"])
+
+
+def test_a_pause_on_the_page_does_not_name_the_keys_of_the_terminal() -> None:
+    import io
+
+    from agent_harness.ui.terminal import TerminalView
+    from agent_harness.ui.web import event_for
+    lines: list[tuple[str, str]] = []
+    view = TerminalView(io.StringIO(), color=False)
+    view.sink = lambda text, style: lines.append((text, style))
+    assert [t for t, _ in event_for("", {"type": "event", "name": "paused"}, view, lines)["lines"]] == ["⏸  Paused."]
 
 
 def test_the_page_keeps_still_and_confirms_what_was_sent(page: tuple[WebPage, Agent]) -> None:

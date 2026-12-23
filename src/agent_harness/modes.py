@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,8 +12,8 @@ from pathlib import Path
 from .lessons import redact
 from .tools import Context, Tool, fenced
 from .tools.files import EDIT_TOOL, LIST_TOOL, READ_TOOL, SEARCH_TOOL, WRITE_TOOL
-from .tools.shell import SHELL_TOOL, run_command
-from .tools.web import FETCH_TOOL, norm_url
+from .tools.shell import CHECK_TIMEOUT, SHELL_TOOL, run_command
+from .tools.web import FETCH_TOOL, SAME, norm_url
 from .tools.web import SEARCH_TOOL as WEB_SEARCH_TOOL
 from .workspace import Denied
 
@@ -34,7 +36,7 @@ RESEARCH = """Mode: research. You answer a question from sources and write a rep
 - Plan the sub-questions first. Search, then fetch the pages that matter. A search result is not a source until it is fetched.
 - Prefer primary sources (the paper, the documentation, the code, the data) over pages that talk about them.
 - Write the report to {report} with the write tool. Every claim in it carries the URL of a page you fetched in this run, next to the claim.
-- For every source, the report has at least one quote line that shows where the claim comes from: > "a full sentence copied word for word from the fetched page" (URL)
+- For every source, the report has at least one quote line that shows where the claim comes from: > "a full sentence copied word for word from the fetched page" (URL). Every quote names its source like this; use > for nothing else.
 - The harness checks that every URL in the report was fetched and that every quote is really on its page. It cannot check that you read the quote correctly: that is your job.
 - Separate what the sources say from what you conclude. List what is still unknown.
 - Your final answer is a short summary of the report."""
@@ -60,8 +62,10 @@ class Mode:
     end_check: Callable[[Context, str], list[str]]
 
 
-_SEG = r"(?:[\w.@+-]|\[[\w.@+-]*\]|\([\w.@+-]*\))+"   # one part of a path; [id] and (group) as some frameworks name folders
-_REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG}):(\d+)(?:-(\d+))?")
+_SEG = r"(?:[\w.@+-]|\[{1,2}[\w.@+-]*\]{1,2}|\([\w.@+-]*\))+"   # one part of a path; [id], [[...id]] and (group) as some frameworks name folders
+_DASH = "[-\u2010-\u2015]"   # also the typographic dashes that models write in a range
+_REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG})(?::|#L)(\d+)(?:{_DASH}L?(\d+))?")
+_MORE = re.compile(rf"((?:, ?\d+(?:{_DASH}\d+)?)+)(?!\d|,? ?\d|[.:/]\d|[:$€]| *{_DASH}* *[\w%×]| +[*`\"'(/])")   # a.py:4, 9 (but not: a.py:4, 9 items)
 _PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
 _URL = re.compile(r"https?://[!#-&(-;=?-Z_a-z~]+", re.IGNORECASE)   # printable ASCII that can be in a URL; typographic punctuation ends it
 
@@ -80,25 +84,66 @@ def _file_like(path: str) -> bool:
     return "." in name and name.rsplit(".", 1)[-1].lower() in _TEXT_ENDS
 
 
-def _refs(text: str, exists: Callable[[str], bool] | None = None) -> list[tuple[str, int, int]]:
-    """(path, first line, last line) for every path:line or path:line-line in the text. A token that
-    does not look like a file name still counts when such a file exists (docs/guide:3)."""
+def _whole_name(text: str, start: int, end: int, is_file: Callable[[str], bool]) -> str:
+    """The path of a reference, found at text[start:end]. A name can hold characters that also end a word ("my notes.md",
+    "users.$id.tsx"): if this part is no file, words before it on the line are added until the name is one."""
+    if not is_file(text[start:end]):
+        for at in range(start - 1, max(text.rfind("\n", 0, start), start - 120), -1):
+            if (at == 0 or text[at - 1] in " \n([\"'`*") and is_file(text[at:end]):
+                return text[at:end]
+    return text[start:end]
+
+
+def _refs(text: str, exists: Callable[[str], bool] | None = None, is_file: Callable[[str], bool] | None = None) -> list[tuple[str, int, int]]:
+    """(path, first line, last line) for every path:line, path:line-line, path#Lline and further line after a comma. A
+    token that does not look like a file name still counts when such a file exists (docs/guide:3)."""
     out = []
+    text = re.sub(r"https?://\S+#L\d\S*", " ", text)   # a line of a file on another site
     for m in _REF.finditer(text):
         if _file_like(m.group(1)) or (exists is not None and exists(m.group(1))):
-            first = int(m.group(2))
-            out.append((m.group(1), first, int(m.group(3)) if m.group(3) else first))
+            lines, at = [(m.group(2), m.group(3))], m.end()
+            if more := _MORE.match(text, at):
+                lines += re.findall(rf"(\d+)(?:{_DASH}(\d+))?", more.group(1))
+            path = _whole_name(text, m.start(1), m.end(1), is_file) if is_file else m.group(1)
+            out += [(path, int(first), int(last or first)) for first, last in lines]
     return out
 
 
-_TEST_NAME = re.compile(r"^(?:test_.*|.*_test\.\w+|.*\.(?:spec|test)\.\w+|conftest\.py)$")
+_TEST_NAME = re.compile(r"^(?:tests?\.\w+|test_.*|.*_(?:test|spec)\.\w+|.*\.(?:spec|test)\.\w+|.*Tests?\.\w+|conftest\.py)$")
 
 
 def looks_like_test(path: str) -> bool:
     """Is this a test file, by its name or its folder? Used to point the user at changed tests: a check
     command can pass because a test was changed, not because the code was fixed."""
     parts = path.replace("\\", "/").split("/")
-    return bool(_TEST_NAME.match(parts[-1])) or any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1])
+    return bool(_TEST_NAME.match(parts[-1])) or any(p.lower() in ("test", "tests", "__tests__", "spec") or p.endswith("Tests") for p in parts[:-1])
+
+
+# Test tools read from these what to run, whatever the check command is.
+_SETTINGS = re.compile(r"^(?:(?:GNU)?[Mm]akefile|package\.json|pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|noxfile\.py|Cargo\.toml|pom\.xml"
+                       r"|build\.gradle(?:\.kts)?|(?:jest|vitest)\.config\.\w+)$")
+
+
+def steers_the_check(path: str, check: str) -> bool:
+    """Does this file decide what the check does? It holds the settings of a test tool, or the check command runs it by its
+    path (sh check.sh) or as a module (unittest.py for `python -m unittest`, which would then run instead of the real one)."""
+    named = {os.path.normpath(word) for word in re.split(r"[\s;&|<>()'\"=]+", check) if word}
+    module = path.removesuffix(".py").replace("/", ".")
+    return bool(check) and (bool(_SETTINGS.match(path.rsplit("/", 1)[-1])) or path in named or path.rsplit("/", 1)[-1] in named or (path.endswith(".py") and module in named and "-m" in named))
+
+
+def warnings(check: str, paths: list[str]) -> list[str]:
+    """What a person should know at the end of a code run, wherever it is shown."""
+    out = []
+    tests = [p for p in paths if looks_like_test(p)]
+    if tests:
+        out.append(f"Test files changed by the agent: {', '.join(tests)}. Read these first: the check can pass because a test changed.")
+    steering = [p for p in paths if p not in tests and steers_the_check(p, check)]
+    if steering:
+        out.append(f"Files that decide what the check does were changed: {', '.join(steering)}. Read these first: the check can pass because of that.")
+    if not check:
+        out.append("No check command was given (--check), so nothing verified this run.")
+    return out
 
 
 def references(text: str) -> list[tuple[str, int]]:
@@ -134,7 +179,7 @@ def _explore_check(ctx: Context, answer: str) -> list[str]:
         parts = [x for x in path.split("/") if x not in ("", ".")]
         return exists(path) or ".." in parts or (len(parts) > 1 and not path.startswith("/") and folder(parts[0]))
 
-    refs = _refs(without_code_blocks(answer), known)   # a path inside a code block is output, not a reference
+    refs = _refs(without_code_blocks(answer), known, lambda path: (ctx.workspace.root / path).is_file() and exists(path))   # a path inside a code block is output, not a reference
     if not refs:
         return ["The answer has no path:line reference. Support each statement with one (for example src/app.py:42)."]
     problems = []
@@ -202,15 +247,43 @@ def count_lines(path: Path) -> int:
     return count + (last != b"\n")
 
 
-_LINK_MARK = re.compile(r" ?<https?://[^>\s]*>")   # with the space that page_text puts before it
-_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
+_LINK_MARK = re.compile(r" ?<https?://[^<>\s]*>")   # with the space that page_text puts before it
+_FOLD = SAME | str.maketrans({"\u2026": "...", "|": " ", "\u00ad": "", "\u200b": "", "\u200c": "", "\u200d": "", "\u2060": "", "\ufeff": ""})   # the last six show as nothing
+
+
+def _seen(text: str) -> str:
+    """Text as a reader sees it: no link marks, no markdown emphasis, no bars between table cells, no invisible
+    marks, one kind of quotation mark, dash and accent, single spaces."""
+    text = unicodedata.normalize("NFC", _LINK_MARK.sub("", text)).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def fold(text: str) -> str:
-    """Text as it is compared for the quote check: no link marks, no markdown emphasis, one kind of
-    quotation mark and dash, lower case, single spaces."""
-    text = _LINK_MARK.sub("", text).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
-    return re.sub(r"\s+", " ", text).strip().lower()
+    """Text as it is compared for the quote check: as a reader sees it, in lower case."""
+    return _seen(text).lower()
+
+
+def _goes_on(text: str, at: int) -> bool:
+    """Does a word or a number go on across this place of the text? Not in "NoteThe limit is": two parts of a page side by side.
+    Never between Chinese or Japanese characters: they have no capitals, and no spaces between words."""
+    a, b = text[at - 1], text[at]
+    number = re.match(r"\d(?:[.,]?\d|\^|[a-z]|[B-HJ-Z]\b)", text[at - 1:at + 2]) or re.match(r"\d[.,]\d", text[at - 2:at + 1])
+    return bool(number) or (a == "^" and b.isdigit()) or (a.lower() != a.upper() and b.lower() != b.upper() and not (b.isupper() and (a.islower() or text[at + 1:at + 2].islower())))
+
+
+def on_page(quote: str, page: str) -> bool:
+    """Is the quote on the page as whole words and numbers? "42 requests" is not on a page that says "142 requests"."""
+    page = f"  {_seen(page)}  "
+    low = page.lower()
+    if len(low) != len(page):   # a few capitals become two characters: then the places are only right in the lower case
+        page = low
+    at = low.find(quote)
+    while at >= 0 and (_goes_on(page, at) or _goes_on(page, at + len(quote))):
+        at = low.find(quote, at + 1)
+    return at >= 0
+
+
+_QUOTE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)*>")   # a quote line, also as the start of a list item
 
 
 def split_report(report: str) -> tuple[list[str], list[list[str]]]:
@@ -221,8 +294,9 @@ def split_report(report: str) -> tuple[list[str], list[list[str]]]:
     blocks: list[list[str]] = []
     open_block = False
     for line in report.splitlines():
-        if line.lstrip().startswith(">"):
-            body = line.lstrip().lstrip(">").strip()
+        m = _QUOTE.match(line)
+        if m:
+            body = line[m.end():].lstrip(">").strip()
             if not open_block:
                 blocks.append([])
                 open_block = True
@@ -261,7 +335,7 @@ def quotes(report: str) -> list[tuple[str, str]]:
             if cut != -1:
                 # Words after the source are part of what is checked: nothing may ride along unverified.
                 text = text[:cut] + " " + text[cut + len(source):]
-        out.append((fold(text).strip(" \"'()[]<>-:;,."), source))
+        out.append((fold(text).strip(" \"'()[]<>-:;,.\u00ab\u00bb\u300c\u300d"), source))
     return out
 
 
@@ -286,6 +360,11 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
         return [f"The report at {shown} cites no URL. Every claim needs the URL of a page fetched in this run."]
     problems = [f"Cited in the report but never fetched in this run: {u} (fetch it and check the claim, or remove the claim)"
                 for u in cited if norm_url(u) not in ctx.fetched]
+    said = [u for line in without_code_blocks(answer).splitlines() for u in urls(without_code_spans(line))]
+    problems += [f"In your answer but never fetched in this run: {u} (fetch it, or leave it out; put it in backticks if you only say that it was not read)"
+                 for u in dict.fromkeys(said) if norm_url(u) not in ctx.fetched and u not in cited]
+    problems += [f'A quote without a source cannot be checked: {" ".join(b)[:200]} (end it with the URL of its page, or take away the ">" if it is no quote; write "more than" for a number)'
+                 for b in blocks if b and not urls(without_code_spans(" ".join(b)))]
     backed: set[str] = set()
     flagged: set[str] = set()
     for quote, url in pairs:
@@ -296,7 +375,7 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
         if len(quote) < MIN_QUOTE:
             flagged.add(key)
             problems.append(f'The quote "{quote}" for {url} is too short to check (under {MIN_QUOTE} characters). Quote a full sentence.')
-        elif quote not in fold(page):
+        elif not on_page(quote, page):
             flagged.add(key)
             problems.append(f'The quote "{quote[:200]}" is not on the page {url}. Copy the sentence exactly from the fetched text, or remove the claim.')
         else:
@@ -312,13 +391,14 @@ def _code_check(ctx: Context, answer: str) -> list[str]:
     command = ctx.options.get("check")
     if not command:
         return []
-    code, out = run_command(ctx, str(command), int(ctx.options.get("check_timeout", 600)))
+    limit = int(ctx.options.get("check_timeout", CHECK_TIMEOUT))
+    code, out = run_command(ctx, str(command), limit)
     out = redact(out)   # secrets out before the cut below: a cut can split one so that no pattern matches it
     ctx.options["check_output"] = out[-CHECK_TAIL:]
     ctx.options["check_code"] = code
     if code == 0:
         return []
-    what = "timed out" if code is None else f"ended with exit code {code}"
+    what = f"timed out after {limit} s" if code is None else f"ended with exit code {code}"
     return [f"The check command `{command}` {what}. Its output (last part) follows.\n" + fenced("command output", out[-CHECK_TAIL:].strip("\n"))]
 
 

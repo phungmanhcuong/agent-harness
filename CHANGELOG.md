@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- **Safety:** text in a web page or a file could make Claude Code read a local file and send it to the model; this is
+  closed. Commands can no longer read the logins of more tools (git, cargo, terraform, az, Codex and others) or the run
+  records of a project inside this one. Run records and snapshots are readable by you only, and git ignores `.harness/`.
+- **Results you can trust:** a quote counts only as whole words and with its source, and a URL in the printed answer must
+  have been fetched too. The end of a code run shows the last lines of the check, and names changed files that decide
+  what the check does or that git ignores.
+- **Undo and resume:** undo leaves alone what someone else changed between two steps, and files that git ignored before
+  the run. A run that is still going can be neither resumed nor undone. What finished in a step is kept when a later call
+  of it is cut off, and after an undo the resumed agent is told that its changes are gone.
+- **Web pages:** tables, formulas, powers and more encodings read right; a page that was cut says so; `find` sees a
+  phrase across line breaks and links. The local page shows the whole answer, never cuts a message, and says when the
+  harness is gone.
+- **Long runs:** a failed model call is tried again after 2 and 8 seconds, and its cost is counted. The same call counts
+  as stuck only while no new change to a file came in between. Summaries lose less, and searching a large project is faster.
+- **Lessons:** a correction is kept, more forms of passwords are removed, and you are told when a run switches lessons
+  off. No lesson comes from a fix that changed the check script or the settings of the test tool.
+- **First use:** a missing Claude client or check command, or no sandbox for the check, is named before the run
+  starts. Text pasted at once is one message, so it cannot approve an edit. `--yes` asks nothing at all, and in a script
+  one Ctrl-C stops the run. A run that is not done names the command to go on, and after a second pause Enter works again.
+- **Documents:** they say when approvals are asked, and name more limits.
+
 ## 0.2.0 (2026-12-05)
 
 Watch and guide the agent, undo its changes, and let it learn from evidence.
@@ -25,7 +48,7 @@ every review that came back caught it), every accepted finding fixed with a fail
 and live checks with the real model in a real terminal: approve, refuse with a reason, send a correction and stop,
 resume.
 
-The learning test (183 live runs in all, 3 runs of the test): lessons were written only where the model really made
+The learning test (173 recorded live runs, 3 runs of the test): lessons were written only where the model really made
 a mistake, and in one of those two projects a lesson turned 0 of 2 test tasks into 2 of 2, with no harm to control
 tasks. By the rule set in advance the verdict is "no clear effect": the test set was too easy for the model to show
 more. Details: `docs/learning.md`.

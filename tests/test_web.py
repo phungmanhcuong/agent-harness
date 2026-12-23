@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.server
+import re
 import shutil
 import ssl
 import subprocess
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_harness.modes import fold
 from agent_harness.tools import Context, ToolError
 from agent_harness.tools.web import FETCH_TOOL, SEARCH_TOOL, check_url, norm_url, page_text
 
@@ -21,6 +23,39 @@ def test_page_text_drops_scripts_and_keeps_links() -> None:
     title, text = page_text(HTML)
     assert title == "T & U" and "bad()" not in text and "p{}" not in text
     assert text == "Head\n\nOne link <https://e.org/x>."
+
+
+@pytest.mark.parametrize("html, text", [
+    ("<table><tr><td>Requests per second on one core</td><td>12</td><td>5</td></tr></table>", "| Requests per second on one core | 12 | 5"),
+    ("<dl><dt>Port</dt><dd>8080</dd><dt>Workers</dt><dd>4</dd></dl>", "Port\n\n8080\n\nWorkers\n\n4"),
+])
+def test_cells_of_a_table_and_blocks_next_to_each_other_stay_apart(html: str, text: str) -> None:
+    assert page_text(html)[1] == text
+    assert fold("on one core 12 5") == fold("| on one core | 12 | 5")   # a quote may leave the bars out
+
+
+@pytest.mark.parametrize("html, text", [
+    ("<p>10<sup>6</sup> users at 10<sup>-3</sup> s</p>", "10^6 users at 10^-3 s"),
+    ('<p>500<sup id="r1"><a href="#n1">1</a></sup> houses in the 21<sup>st</sup> century</p>', "500^1 houses in the 21st century"),
+])
+def test_an_exponent_or_a_footnote_mark_does_not_become_part_of_the_number(html: str, text: str) -> None:
+    assert page_text(html)[1] == text
+
+
+@pytest.mark.parametrize("formula, text", [
+    # as arXiv's HTML pages have it: the signs, then the same as TeX
+    (r'<math alttext="\tau^{2}"><semantics><msup><mi>τ</mi><mn>2</mn></msup><annotation encoding="application/x-tex">\tau^{2}</annotation></semantics></math>', r"\tau^{2}"),
+    (r'<math alttext="94\%"><semantics><mrow><mn>94</mn><mo>%</mo></mrow><annotation encoding="application/x-tex">94\%</annotation></semantics></math>', "94%"),
+    # as KaTeX has it: the signs, the TeX, and the formula drawn with spans
+    ('<span class="katex"><span class="katex-mathml"><math><semantics><msup><mn>10</mn><mn>6</mn></msup><annotation encoding="application/x-tex">10^6</annotation></semantics></math></span>'
+     '<span class="katex-html" aria-hidden="true"><span class="mord">10</span><span class="mord">6</span></span></span>', "10^6"),
+])
+def test_a_formula_comes_once_as_tex(formula: str, text: str) -> None:
+    assert page_text(f"<p>Take {formula} of them.</p>")[1] == f"Take {text} of them."
+
+
+def test_the_last_words_of_a_page_are_not_lost() -> None:
+    assert page_text("<p>First.</p><p>Our partner is AT&T")[1] == "First.\n\nOur partner is AT&T"
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://e.org/x", "http://user:pw@e.org/", "http:///nohost", "gopher://x"])
@@ -63,12 +98,30 @@ def test_failed_fetch_is_not_recorded(ro: Context, site: str) -> None:
     assert not ro.fetched
 
 
+def test_a_page_that_only_a_script_fills_is_explained(ro: Context, site: str) -> None:
+    conftest.PAGES["/app"] = (200, "text/html", '<html><head><title>App</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>', {})
+    ro.options["allow_private_urls"] = True
+    with pytest.raises(ToolError, match="has no text; a script may put it there"):
+        FETCH_TOOL.run(ro, {"url": site + "/app"})
+    assert not ro.fetched
+
+
 def test_redirect_is_followed_and_both_urls_count(ro: Context, site: str) -> None:
     conftest.PAGES["/old"] = (302, "text/plain", "", {"Location": "/new"})
     conftest.PAGES["/new"] = (200, "text/plain", "moved here", {})
     ro.options["allow_private_urls"] = True
     assert "moved here" in FETCH_TOOL.run(ro, {"url": site + "/old"})
     assert {norm_url(site + "/old"), norm_url(site + "/new")} <= ro.fetched
+
+
+def test_an_address_with_other_letters_or_a_space_is_fetched_also_after_a_redirect(ro: Context, site: str) -> None:
+    conftest.PAGES["/wiki/H%C3%A0_N%E1%BB%99i"] = (200, "text/plain", "The capital.", {})
+    conftest.PAGES["/my%20file.txt"] = (200, "text/plain", "My file.", {})
+    conftest.PAGES["/old"] = (302, "text/plain", "", {"Location": "/wiki/Hà_Nội".encode().decode("latin-1")})   # sent as plain UTF-8, as some servers do
+    ro.options["allow_private_urls"] = True
+    for path, text in (("/wiki/Hà_Nội", "The capital."), ("/my file.txt", "My file."), ("/old", "The capital.")):
+        assert text in FETCH_TOOL.run(ro, {"url": site + path})
+    assert norm_url(site + "/wiki/H%C3%A0_N%E1%BB%99i") in ro.fetched   # the spelling a report must cite
 
 
 def test_redirect_to_a_private_address_is_refused(ro: Context, site: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -102,6 +155,16 @@ def test_long_page_is_read_in_parts(ro: Context, site: str) -> None:
     assert "b" * 5_000 in FETCH_TOOL.run(ro, {"url": site + "/long", "start": 16_000})
 
 
+def test_the_parts_of_a_page_come_from_one_download(ro: Context, site: str) -> None:
+    conftest.PAGES["/long"] = (200, "text/plain", "a" * 16_000 + " the rest", {})
+    ro.options["allow_private_urls"] = True
+    FETCH_TOOL.run(ro, {"url": site + "/long"})
+    conftest.PAGES["/long"] = (200, "text/plain", "A new version.", {})
+    assert " the rest" in FETCH_TOOL.run(ro, {"url": site + "/long", "start": 16_000})
+    assert " the rest" in FETCH_TOOL.run(ro, {"url": site + "/long", "find": "rest"})
+    assert "A new version." in FETCH_TOOL.run(ro, {"url": site + "/long"})   # from the beginning again: downloaded again
+
+
 def test_find_returns_the_parts_around_a_phrase(ro: Context, site: str) -> None:
     page = "x" * 50_000 + " The 418 status code is reserved. " + "y" * 50_000 + " See 418 (Unused) again. " + "z" * 9_000
     conftest.PAGES["/rfc"] = (200, "text/plain", page, {})
@@ -112,6 +175,52 @@ def test_find_returns_the_parts_around_a_phrase(ro: Context, site: str) -> None:
     with pytest.raises(ToolError, match="does not occur"):
         FETCH_TOOL.run(ro, {"url": site + "/rfc", "find": "teapot"})
     assert ro.pages[norm_url(site + "/rfc")] == page  # the whole page is kept for the quote check
+
+
+@pytest.mark.parametrize("html, phrase", [
+    ("<p>The status\n   code is reserved.</p>", "status code"),   # a line break in the source is a space to a reader
+    ("<p>It doesn’t need a login.</p>", "doesn't need"),
+    ('<p>See the <a href="https://e.org/x">style guide</a> for names.</p>', "style guide for names"),
+])
+def test_find_sees_a_phrase_as_a_reader_sees_it(ro: Context, site: str, html: str, phrase: str) -> None:
+    conftest.PAGES["/a"] = (200, "text/html; charset=utf-8", html, {})
+    ro.options["allow_private_urls"] = True
+    assert FETCH_TOOL.run(ro, {"url": site + "/a", "find": phrase}).startswith(f"Parts of the page around '{phrase}'")
+
+
+def test_find_shows_eight_matches_and_leads_to_the_rest(ro: Context, site: str) -> None:
+    conftest.PAGES["/a"] = (200, "text/plain", "".join("x" * 3000 + f" needle number-{i} here " for i in range(10)), {})
+    ro.options["allow_private_urls"] = True
+    out = FETCH_TOOL.run(ro, {"url": site + "/a", "find": "needle"})
+    assert [i for i in range(10) if f"number-{i} here" in out] == list(range(8))
+    more = re.search(r"\[2 more matches not shown; call again with start=(\d+) for them\]", out)
+    assert more is not None
+    out = FETCH_TOOL.run(ro, {"url": site + "/a", "find": "needle", "start": int(more.group(1))})
+    assert [i for i in range(10) if f"number-{i} here" in out] == [8, 9] and "not shown" not in out
+
+
+def test_a_page_that_was_cut_or_broke_off_is_not_taken_for_the_whole(ro: Context, site: str) -> None:
+    conftest.PAGES["/large"] = (200, "text/plain", "word " * 420_000 + "the end", {})
+    conftest.PAGES["/broken"] = (200, "text/plain", "the first half", {"Content-Length": "5000"})
+    ro.options["allow_private_urls"] = True
+    assert "only the first 2 MB of this page were read" in FETCH_TOOL.run(ro, {"url": site + "/large"})
+    with pytest.raises(ToolError, match="only the first 2 MB of this page were read"):
+        FETCH_TOOL.run(ro, {"url": site + "/large", "find": "the end"})
+    with pytest.raises(ToolError, match="broke off after 14 of 5000 bytes"):
+        FETCH_TOOL.run(ro, {"url": site + "/broken"})
+
+
+@pytest.mark.parametrize("kind, encoding, html, text", [
+    ("text/html", "cp1252", '<meta charset="windows-1252"><p>The café is open.</p>', "The café is open."),   # only the page says it
+    ("text/html; charset=iso-8859-1", "cp1252", "<p>The “café” – it’s open.</p>", "The “café” – it’s open."),   # browsers read this name as windows-1252
+    ("text/html; charset=shift_jis", "cp932", "<p>第①回 ㈱山田</p>", "第①回 ㈱山田"),   # and these as the larger sets of Windows
+    ("text/html; charset=euc-kr", "cp949", "<p>똠방각하</p>", "똠방각하"),
+    ("text/html; charset=windows-1253", "cp1253", "<p>Καλημέρα</p>", "Καλημέρα"),
+])
+def test_a_page_is_read_in_its_own_encoding(ro: Context, site: str, kind: str, encoding: str, html: str, text: str) -> None:
+    conftest.PAGES["/a"] = (200, kind, html.encode(encoding), {})
+    ro.options["allow_private_urls"] = True
+    assert text in FETCH_TOOL.run(ro, {"url": site + "/a"})
 
 
 def test_search_lists_results(ro: Context, site: str) -> None:

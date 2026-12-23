@@ -15,7 +15,7 @@ from ..workspace import Denied
 from . import READ, WRITE, Context, Tool, ToolError, params
 
 MAX_LINES = 2000
-MAX_LINE_CHARS = 2000
+MAX_LINE_CHARS = 2000      # read shows and search looks at this much of a line: .*a.*b on a longer one can take minutes, and nothing can stop it
 MAX_FILE_BYTES = 5_000_000
 MAX_MATCHES = 200
 MAX_ENTRIES = 500
@@ -31,6 +31,15 @@ def _text(full: Path, shown: str) -> str:
     if b"\x00" in data[:8192]:
         raise ToolError(f"binary file: {shown}")
     return data.decode("utf-8", errors="replace")
+
+
+def _lines(text: str) -> list[str]:
+    """The lines as an editor and the end check count them. str.splitlines() also ends a line at a form feed, U+2028 and
+    others, so every number after such a character would be wrong."""
+    lines = text.split("\n")
+    if not lines[-1]:
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
 
 
 def _replace(full: Path, data: bytes) -> None:
@@ -63,7 +72,7 @@ def _stamp(full: Path) -> tuple[int, int]:
 def _read(ctx: Context, a: dict[str, Any]) -> str:
     full = ctx.workspace.readable(a["path"])
     shown = ctx.workspace.show(full)
-    lines = _text(full, shown).splitlines()
+    lines = _lines(_text(full, shown))
     offset = max(1, int(a.get("offset", 1)))
     limit = min(MAX_LINES, max(1, int(a.get("limit", MAX_LINES))))
     part = lines[offset - 1 : offset - 1 + limit]
@@ -72,7 +81,8 @@ def _read(ctx: Context, a: dict[str, Any]) -> str:
     ctx.seen[str(full)] = _stamp(full)   # only a read that showed something counts as having read the file
     if not lines:
         return f"{shown}: empty file"
-    out = [f"{offset + i}\t{line[:MAX_LINE_CHARS]}" for i, line in enumerate(part)]
+    out = [f"{offset + i}\t{line[:MAX_LINE_CHARS]}" + (f" [... {len(line) - MAX_LINE_CHARS} more characters of this line are not shown]" if len(line) > MAX_LINE_CHARS else "")
+           for i, line in enumerate(part)]
     last = offset + len(part) - 1
     if last < len(lines):
         out.append(f"[lines {offset}-{last} of {len(lines)}; read more with offset={last + 1}]")
@@ -92,6 +102,7 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError(f"not a folder: {ctx.workspace.show(full)}")
     pattern = a.get("glob", "")
     out: list[str] = []
+    more = 0
     if pattern:
         if pattern.startswith(("/", "~")) or ".." in Path(pattern).parts:
             raise ToolError(f"the glob must be relative and without '..': {pattern}")
@@ -99,7 +110,10 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
             found = sorted(p for p in full.glob(pattern) if not ({x.casefold() for x in p.relative_to(full).parts} & SKIP_DIRS))
         except (ValueError, NotImplementedError, OSError) as e:
             raise ToolError(f"bad glob '{pattern}': {e}") from e
-        for p in found:
+        for n, p in enumerate(found):
+            if len(out) == MAX_ENTRIES:
+                more = len(found) - n   # not shown, so not looked at any further: that is the slow part
+                break
             # glob can follow a symlink out of the workspace; show only what read would accept.
             try:
                 ctx.workspace.readable(str(p))
@@ -107,7 +121,11 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
                 continue
             out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
     else:
-        for p in sorted(full.iterdir()):
+        found = sorted(full.iterdir())
+        for n, p in enumerate(found):
+            if len(out) == MAX_ENTRIES:
+                more = len(found) - n
+                break
             try:
                 ctx.workspace.readable(str(p))   # a link that leads out of the readable folders is not shown
             except Denied:
@@ -115,8 +133,8 @@ def _list(ctx: Context, a: dict[str, Any]) -> str:
             out.append(ctx.workspace.show(p) + ("/" if p.is_dir() else ""))
     if not out:
         return "no entries"
-    more = f"\n[{len(out) - MAX_ENTRIES} more not shown; narrow the glob]" if len(out) > MAX_ENTRIES else ""
-    return "\n".join(out[:MAX_ENTRIES]) + more
+    more += max(0, len(out) - MAX_ENTRIES)
+    return "\n".join(out[:MAX_ENTRIES]) + (f"\n[{more} more not shown; narrow the glob]" if more else "")
 
 
 def _search(ctx: Context, a: dict[str, Any]) -> str:
@@ -124,6 +142,7 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
         rx = re.compile(a["pattern"], re.IGNORECASE if a.get("ignore_case") else 0)
     except re.error as e:
         raise ToolError(f"bad regular expression: {e}") from e
+    most = MAX_LINE_CHARS if re.search(r"[*+?{]", a["pattern"]) else MAX_FILE_BYTES   # without a repeat no line takes long
     start = ctx.workspace.readable(a.get("path", "."))
     if not os.path.lexists(start):
         raise ToolError(f"no such file or folder: {ctx.workspace.show(start)}")
@@ -132,26 +151,34 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
         raise ToolError(f"the glob must be relative and without '..': {glob}")
     files = [start] if start.is_file() else _walk(start)
     base = start if start.is_dir() else start.parent
+    real: dict[Path, bool] = {}   # is this folder its own real path? Asked once for a folder, not for each file in it
     hits: list[str] = []
+    cut = ""   # said when a line was too long to be searched whole
     for f in files:
         if glob and not _glob_match(f.relative_to(base).as_posix() if _under(f, base) else f.name, glob):
             continue
         try:
             st = f.lstat()
             # Only plain files: reading a named pipe would wait for ever, and a link is searched where its target really is.
-            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or ctx.workspace.readable(str(f)) != f:
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
                 continue
-            data = f.read_bytes()
+            if f.parent not in real:
+                real[f.parent] = os.path.realpath(f.parent) == str(f.parent)
+            if not real[f.parent]:
+                continue
+            data = ctx.workspace.may_read(f, str(f)).read_bytes()   # a plain file in a real folder: its path is the real one
         except (OSError, Denied):
             continue
         if b"\x00" in data[:8192]:
             continue
-        for n, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
-            if rx.search(line):
-                hits.append(f"{ctx.workspace.show(f)}:{n}: {line.strip()[:300]}")
+        for n, line in enumerate(_lines(data.decode("utf-8", errors="replace")), 1):
+            if len(line) > most:
+                cut = cut or f"\n[only the first {most} characters of each line were searched; the first longer line is {ctx.workspace.show(f)}:{n}]"
+            if m := rx.search(line[:most]):
+                hits.append(f"{ctx.workspace.show(f)}:{n}: {line[max(0, m.start() - 200) if m.end() > 300 else 0:].strip()[:300]}")
                 if len(hits) > MAX_MATCHES:
-                    return "\n".join(hits[:MAX_MATCHES]) + f"\n[more than {MAX_MATCHES} matches; narrow the pattern, path or glob]"
-    return "\n".join(hits) if hits else "no matches"
+                    return "\n".join(hits[:MAX_MATCHES]) + f"\n[more than {MAX_MATCHES} matches; narrow the pattern, path or glob]" + cut
+    return ("\n".join(hits) if hits else "no matches") + cut
 
 
 def _under(path: Path, base: Path) -> bool:
@@ -217,7 +244,7 @@ def _write(ctx: Context, a: dict[str, Any]) -> str:
     _replace(full, a["content"].encode("utf-8"))
     ctx.seen[str(full)] = _stamp(full)
     ctx.changed.add(shown)
-    return f"{'replaced' if existed else 'created'} {shown} ({len(a['content'].splitlines())} lines)"
+    return f"{'replaced' if existed else 'created'} {shown} ({len(_lines(a['content']))} lines)"
 
 
 READ_TOOL = Tool(

@@ -15,8 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from agent_harness import Config
+from agent_harness import Agent, Config, FakeModel
 from agent_harness.cli import main, parser
+from agent_harness.modes import MODES
+from agent_harness.ui.input import choices
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = sorted(p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*.md")
@@ -60,6 +62,7 @@ def test_files_shown_in_the_documents_equal_the_real_files() -> None:
 
 def mask(text: str) -> str:
     text = re.sub(r"\[(\w+)\] \d+ s,", r"[\1] N s,", text)
+    text = re.sub(r"\(\d+\.\d s\)", "(N s)", text)   # how long a step takes depends on the machine
     return re.sub(r"Run folder: .*$", "Run folder: <run folder>", text, flags=re.M)
 
 
@@ -90,6 +93,12 @@ def test_the_example_project_really_has_one_failing_test(tmp_path: Path) -> None
     assert run.returncode == 1 and "Ran 3 tests" in run.stderr and "failures=1" in run.stderr
 
 
+def test_the_reference_names_the_time_limit_of_the_check() -> None:
+    from agent_harness.tools.shell import CHECK_TIMEOUT
+    row = next(line for line in (ROOT / "docs" / "reference.md").read_text(encoding="utf-8").splitlines() if line.startswith("| `--check CMD` |"))
+    assert f"({CHECK_TIMEOUT} s)" in row
+
+
 def test_the_reference_names_every_option_and_setting() -> None:
     ref = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
     sub = next(a for a in parser()._actions if a.dest == "command")
@@ -101,3 +110,16 @@ def test_the_reference_names_every_option_and_setting() -> None:
                     assert re.search(rf"^\| `{re.escape(option)}[ `]", ref, re.M), f"{name} {option} has no row in the reference"
     for f in fields(Config):
         assert re.search(rf"^\| `{f.name}` \|", ref, re.M), f"Config.{f.name} has no row in the reference"
+
+
+
+def test_the_approval_line_in_the_documents_is_the_real_one() -> None:
+    for page in ("README.md", "docs/ux.md"):
+        assert choices("edit").strip() in (ROOT / page).read_text(encoding="utf-8"), page
+
+
+def test_every_tool_has_a_row_in_both_tool_tables(tmp_path: Path) -> None:
+    tools = {name for mode in MODES for name in Agent(FakeModel([]), tmp_path, Config(mode=mode, check="true", interactive=True)).tools}
+    for page in ("docs/design.md", "docs/reference.md"):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        assert [t for t in sorted(tools) if f"| `{t}` |" not in text] == [], page

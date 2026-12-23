@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import threading
 import time
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from ..context import CHECK_PREFIX
+from ..modes import warnings
 from .input import choices, visible
 
 LEVELS = ("quiet", "normal", "verbose")
@@ -22,7 +24,7 @@ _COLORS = {"dim": "2", "bold": "1", "green": "32", "red": "31", "yellow": "33", 
 RESUMED_PREFIX = "The run was interrupted and has now resumed."
 
 
-NEEDS_THE_PERSON = frozenset({"approval_needed", "question", "paused", "resumed_by_person", "stopped"})
+NEEDS_THE_PERSON = frozenset({"approval_needed", "question", "paused", "resumed_by_person", "stopped", "lesson_learned", "lessons_switched_off"})
 
 
 def short(text: str, limit: int = 120) -> str:
@@ -74,6 +76,8 @@ class TerminalView:
             isatty = getattr(out, "isatty", None)
             color = bool(isatty and isatty()) and not os.environ.get("NO_COLOR")
         self.color = color
+        self._check: str | None = None      # the check command of a code run ("" for none), and the files it changed: for the last lines
+        self._changed: set[str] = set()
 
     def note(self, text: str) -> None:
         """A line from the harness itself, not from the run record (hints, the pause message). Shown also with
@@ -98,7 +102,7 @@ class TerminalView:
             self.out.flush()
 
     def __call__(self, label: str, row: dict[str, Any]) -> None:
-        # With --quiet only what needs the person shows: an approval, a question, a pause or a stop.
+        # With --quiet only what needs the person shows: an approval, a question, a pause, a stop, or a new lesson (it may wait for approval).
         if self.level == "quiet" and not (row.get("type") == "event" and row.get("name") in NEEDS_THE_PERSON):
             return
         with self._lock:   # all lines of one event together: a note from the input thread never lands inside a diff
@@ -110,6 +114,8 @@ class TerminalView:
             if label:
                 self._say(label, f"↳ sub-agent starts: {short(row.get('task', ''), 100)}", "dim")
             else:
+                if row.get("mode") == "code":
+                    self._check = str((row.get("config") or {}).get("check", ""))
                 self._say("", f"🧭 Task: {short(row.get('task', ''), 200)}  ({row.get('mode', '?')} mode)", "bold")
                 if self.hint:
                     self._say("", self.hint, "dim")
@@ -153,16 +159,23 @@ class TerminalView:
         elif name == "tool_end":
             mark, style = ("✓", "green") if row.get("ok") else ("✗", "red")
             self._say(label, f"  {mark} {short(str(row.get('summary', '')), 140)} ({row.get('seconds', 0):.1f} s)", style)
+        elif name in ("changed", "changes") and not label:
+            self._changed |= {str(f.get("path", "")) if isinstance(f, dict) else str(f) for f in row.get("files") or []}
         elif name == "check_failed":
             problems = row.get("problems") or []
             self._say(label, f"✗ The harness's check failed (round {row.get('round', '?')}); the agent is sent back:", "red")
             for p in problems[:5]:
-                self._say(label, f"    - {short(str(p), 200)}", "red")
+                first, *output = str(p).split("\n")
+                self._say(label, f"    - {short(first, 200)}", "red")
+                # The end of a command's output says what went wrong. The marker lines around the output are for the model.
+                for line in [x for x in output[1:-1] if x.strip()][-6:]:
+                    self._say(label, f"      {short(line, 160)}", "red")
         elif name == "compacted":
             how = "old tool results were left out" if row.get("how") == "results_left_out" else "older steps were summarised"
             self._say(label, f"🗜  The conversation was getting long: {how}.", "dim")
         elif name == "model_error":
-            self._say(label, f"⚠  The model did not answer (try {row.get('attempt', '?')}): {short(str(row.get('error', '')), 160)}", "yellow")
+            self._say(label, f"⚠  The model did not answer (try {row.get('attempt', '?')}): {short(str(row.get('error', '')), 160)}"
+                      + (f" Next try in {row['wait']:.0f} s." if row.get("wait") else ""), "yellow")
         elif name == "resumed":
             pass   # the message that follows says it
         elif name == "approval_needed":
@@ -191,13 +204,22 @@ class TerminalView:
             items = " · ".join(f"{i} ({short(str(t), 70)})" for i, t in zip(row.get("ids") or [], row.get("texts") or [], strict=False))
             self._say(label, f"📚 Using lessons from earlier runs: {items}", "cyan")
         elif name == "lesson_learned":
-            where = f" --dir {row['dir']}" if row.get("dir") else ""
+            where = f" --dir {shlex.quote(str(row['dir']))}" if row.get("dir") else ""
             need = f" It needs your approval before it is used: harness lessons approve {row.get('id')}{where}" if row.get("trust") == "outside" else ""
             self._say(label, f"📚 Learned lesson {row.get('id')}: {short(str(row.get('text', '')), 200)}{need}", "cyan")
         elif name == "lesson_skipped":
             self._say(label, f"📚 No lesson written: {row.get('reason', '')}", "dim")
         elif name == "lesson_refused":
             self._say(label, f"📚 A proposed lesson was not kept: {row.get('reason', '')}", "dim")
+        elif name == "lesson_failed" and row.get("kind") != "check_then_fixed":   # a correction that was lost, or a store that is damaged
+            self._say(label, f"📚 No lesson written: {row.get('reason', '')}", "yellow")
+        elif name == "lesson_confirmed":
+            self._say(label, f"📚 Known already, so not written again: lesson {row.get('id')}", "dim")
+        elif name == "lessons_unavailable":
+            self._say(label, f"📚 Lessons are off for this run: {row.get('reason', '')}", "yellow")
+        elif name == "lessons_switched_off":
+            self._say(label, f"📚 Runs with a lesson kept failing, so it and what was learned from it are not used any more: {', '.join(row.get('ids') or [])}. "
+                      f"To use one again: harness lessons approve ID --dir {shlex.quote(str(row.get('dir')))}", "yellow")
         elif name == "paused":
             self._say(label, "⏸  Paused. Press Enter to continue, type a message and press Enter, or type /stop.", "yellow")
         elif name == "resumed_by_person":
@@ -219,6 +241,9 @@ class TerminalView:
             self._say("", f"✅ Done ({figures})", "green")
         else:
             self._say("", f"⛔ Not done: {status} ({figures})", "red")
+        if self._check is not None:
+            for warning in warnings(self._check, sorted(self._changed)):
+                self._say("", f"  {warning}", "yellow")
 
 
 def follow(run_dir: Path, view: Callable[[str, dict[str, Any]], None], poll: float = 0.2, timeout: float | None = None,
