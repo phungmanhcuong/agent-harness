@@ -34,7 +34,8 @@ MAX_REDIRECTS = 5
 AGENT = "agent-harness/0.1 (research tool)"
 SEARCH_URL = "https://lite.duckduckgo.com/lite/?q={q}"
 SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "head", "template", "iframe"})
-BLOCK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "pre", "table", "ul", "ol"})
+BLOCK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "pre", "table", "ul", "ol",
+                        "dt", "dd", "header", "footer", "main", "nav", "aside", "blockquote", "figcaption", "caption", "option", "summary"})
 
 
 def norm_url(url: str) -> str:
@@ -181,6 +182,8 @@ class _Text(HTMLParser):
             self._in_title = True
         elif tag in BLOCK_TAGS:
             self.out.append("\n")
+        elif tag in ("td", "th"):
+            self.out.append(" | ")   # or 12 and 5 in two cells read 125
         elif tag == "a":
             self._href = dict(attrs).get("href") or ""
 

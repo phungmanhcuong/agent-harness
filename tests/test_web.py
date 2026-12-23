@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_harness.modes import fold
 from agent_harness.tools import Context, ToolError
 from agent_harness.tools.web import FETCH_TOOL, SEARCH_TOOL, check_url, norm_url, page_text
 
@@ -21,6 +22,15 @@ def test_page_text_drops_scripts_and_keeps_links() -> None:
     title, text = page_text(HTML)
     assert title == "T & U" and "bad()" not in text and "p{}" not in text
     assert text == "Head\n\nOne link <https://e.org/x>."
+
+
+@pytest.mark.parametrize("html, text", [
+    ("<table><tr><td>Requests per second on one core</td><td>12</td><td>5</td></tr></table>", "| Requests per second on one core | 12 | 5"),
+    ("<dl><dt>Port</dt><dd>8080</dd><dt>Workers</dt><dd>4</dd></dl>", "Port\n\n8080\n\nWorkers\n\n4"),
+])
+def test_cells_of_a_table_and_blocks_next_to_each_other_stay_apart(html: str, text: str) -> None:
+    assert page_text(html)[1] == text
+    assert fold("on one core 12 5") == fold("| on one core | 12 | 5")   # a quote may leave the bars out
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://e.org/x", "http://user:pw@e.org/", "http:///nohost", "gopher://x"])

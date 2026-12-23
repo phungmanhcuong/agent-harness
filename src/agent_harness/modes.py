@@ -247,12 +247,12 @@ def count_lines(path: Path) -> int:
 
 
 _LINK_MARK = re.compile(r" ?<https?://[^>\s]*>")   # with the space that page_text puts before it
-_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
+_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " ", "|": " "})
 
 
 def fold(text: str) -> str:
-    """Text as it is compared for the quote check: no link marks, no markdown emphasis, one kind of
-    quotation mark and dash, lower case, single spaces."""
+    """Text as it is compared for the quote check: no link marks, no markdown emphasis, no bars between
+    table cells, one kind of quotation mark and dash, lower case, single spaces."""
     text = _LINK_MARK.sub("", text).translate(_FOLD).replace("*", "").replace("_", "").replace("`", "")
     return re.sub(r"\s+", " ", text).strip().lower()
 
