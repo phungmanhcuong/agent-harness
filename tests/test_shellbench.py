@@ -61,6 +61,7 @@ def test_time_of_a_part_cut_by_a_crash_is_kept(ws: Path) -> None:
 @pytest.mark.parametrize("path, test", [
     ("tests/test_cart.py", True), ("src/app_test.go", True), ("web/cart.spec.ts", True), ("web/cart.test.js", True),
     ("test/helpers.rb", True), ("conftest.py", True), ("src/app.py", False), ("docs/testing.md", False), ("src/contest.py", False),
+    ("shop/tests.py", True), ("test.py", True), ("src/CartTest.java", True), ("Tests/Cart.cs", True), ("Shop.Tests/Cart.cs", True), ("cart_spec.rb", True),
 ])
 def test_what_looks_like_a_test_file(path: str, test: bool) -> None:
     assert looks_like_test(path) is test

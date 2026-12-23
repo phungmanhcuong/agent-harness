@@ -108,14 +108,14 @@ def _refs(text: str, exists: Callable[[str], bool] | None = None, is_file: Calla
     return out
 
 
-_TEST_NAME = re.compile(r"^(?:test_.*|.*_test\.\w+|.*\.(?:spec|test)\.\w+|conftest\.py)$")
+_TEST_NAME = re.compile(r"^(?:tests?\.\w+|test_.*|.*_(?:test|spec)\.\w+|.*\.(?:spec|test)\.\w+|.*Tests?\.\w+|conftest\.py)$")
 
 
 def looks_like_test(path: str) -> bool:
     """Is this a test file, by its name or its folder? Used to point the user at changed tests: a check
     command can pass because a test was changed, not because the code was fixed."""
     parts = path.replace("\\", "/").split("/")
-    return bool(_TEST_NAME.match(parts[-1])) or any(p in ("test", "tests", "__tests__", "spec") for p in parts[:-1])
+    return bool(_TEST_NAME.match(parts[-1])) or any(p.lower() in ("test", "tests", "__tests__", "spec") or p.endswith("Tests") for p in parts[:-1])
 
 
 # Test tools read from these what to run, whatever the check command is.
