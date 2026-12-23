@@ -36,7 +36,7 @@ SEARCH_URL = "https://lite.duckduckgo.com/lite/?q={q}"
 _IN_URL = "%/:=&?#~+!$,;'@()*[]"   # what stays as it is in a URL, besides letters, digits and -._
 SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "head", "template", "iframe"})
 BLOCK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "pre", "table", "ul", "ol",
-                        "dt", "dd", "header", "footer", "main", "nav", "aside", "blockquote", "figcaption", "caption", "option", "summary"})
+                        "dt", "dd", "header", "footer", "main", "nav", "aside", "blockquote", "figcaption", "caption", "option", "summary", "button"})
 
 
 def norm_url(url: str) -> str:
@@ -253,7 +253,10 @@ def _short(text: object, limit: int = 200) -> str:
     return one if len(one) <= limit else one[:limit] + "[...]"
 
 
-TEXT_ENCODINGS = frozenset(["utf-8", "utf-16", "utf-16-le", "utf-16-be", "ascii", "latin-1", "iso8859-1", "iso8859-2", "iso8859-15", "cp1250", "cp1251", "cp1252", "koi8-r", "shift_jis", "euc_jp", "iso2022_jp", "gbk", "gb2312", "gb18030", "big5", "euc_kr"])
+TEXT_ENCODINGS = frozenset(["utf-8", "utf-16", "utf-16-le", "utf-16-be", "ascii", "latin-1", "iso8859-1", "iso8859-2", "iso8859-15", "iso8859-7", "iso8859-9", "cp1250", "cp1251", "cp1252", "cp1253", "cp1254", "cp1255", "cp1256", "cp1257", "cp1258", "koi8-r", "shift_jis", "euc_jp", "iso2022_jp", "gbk", "gb2312", "gb18030", "big5", "euc_kr"])
+# Browsers read these names as a larger encoding, and pages count on it (https://encoding.spec.whatwg.org/#names-and-labels).
+_READ_AS = {"ascii": "cp1252", "iso8859-1": "cp1252", "gb2312": "gbk", "shift_jis": "cp932", "euc_kr": "cp949", "iso8859-9": "cp1254"}
+_OWN_CHARSET = re.compile(rb"<meta[^>]*?charset\s*=\s*[\"']?\s*([\w-]+)", re.IGNORECASE)
 
 
 def decode(data: bytes, charset: str) -> str:
@@ -265,7 +268,7 @@ def decode(data: bytes, charset: str) -> str:
         name = "utf-8"
     if name.replace("_", "-") not in TEXT_ENCODINGS and name not in TEXT_ENCODINGS:
         name = "utf-8"
-    return data.decode(name, errors="replace")
+    return data.decode(_READ_AS.get(name, name), errors="replace")
 
 
 def get(url: str, allow_private: bool = False) -> tuple[str, str, str, bool]:
@@ -305,7 +308,7 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str, bool]:
             try:
                 with opener.open(req, timeout=min(TIMEOUT, left())) as r:
                     kind = r.headers.get_content_type()
-                    charset = r.headers.get_content_charset() or "utf-8"
+                    charset = r.headers.get_content_charset() or ""
                     size = r.headers.get("Content-Length", "")
                     chunks: list[bytes] = []
                     got = 0
@@ -329,7 +332,11 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str, bool]:
                 left()   # if the time is up, say that instead of the error the cut produced
                 raise ToolError(f"cannot fetch {_short(url)}: {_short(getattr(e, 'reason', e))}") from e
             left()
-            return url, kind, decode(data[:MAX_BYTES], charset), len(data) > MAX_BYTES
+            if not charset and kind == "text/html" and (own := _OWN_CHARSET.search(data[:4096])):   # the server does not say, but the page does
+                charset = own.group(1).decode()
+                if data.startswith(codecs.BOM_UTF8) or charset.lower().startswith("utf-16"):   # as browsers do: it could be read as ASCII up to here
+                    charset = "utf-8"
+            return url, kind, decode(data[:MAX_BYTES], charset or "utf-8"), len(data) > MAX_BYTES
         raise ToolError(f"more than {MAX_REDIRECTS} redirects")
     finally:
         timer.cancel()

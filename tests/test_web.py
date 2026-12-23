@@ -188,6 +188,19 @@ def test_a_page_that_was_cut_or_broke_off_is_not_taken_for_the_whole(ro: Context
         FETCH_TOOL.run(ro, {"url": site + "/broken"})
 
 
+@pytest.mark.parametrize("kind, encoding, html, text", [
+    ("text/html", "cp1252", '<meta charset="windows-1252"><p>The café is open.</p>', "The café is open."),   # only the page says it
+    ("text/html; charset=iso-8859-1", "cp1252", "<p>The “café” – it’s open.</p>", "The “café” – it’s open."),   # browsers read this name as windows-1252
+    ("text/html; charset=shift_jis", "cp932", "<p>第①回 ㈱山田</p>", "第①回 ㈱山田"),   # and these as the larger sets of Windows
+    ("text/html; charset=euc-kr", "cp949", "<p>똠방각하</p>", "똠방각하"),
+    ("text/html; charset=windows-1253", "cp1253", "<p>Καλημέρα</p>", "Καλημέρα"),
+])
+def test_a_page_is_read_in_its_own_encoding(ro: Context, site: str, kind: str, encoding: str, html: str, text: str) -> None:
+    conftest.PAGES["/a"] = (200, kind, html.encode(encoding), {})
+    ro.options["allow_private_urls"] = True
+    assert text in FETCH_TOOL.run(ro, {"url": site + "/a"})
+
+
 def test_search_lists_results(ro: Context, site: str) -> None:
     body = (
         "<table><tr><td><a rel=\"nofollow\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fe.org%2Fpaper&amp;rut=1\" class='result-link'>The <b>Paper</b></a></td></tr>"
