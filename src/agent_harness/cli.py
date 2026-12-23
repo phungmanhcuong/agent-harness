@@ -133,11 +133,13 @@ def report(result: Result, config: Config) -> None:
             paths = [c["path"] for c in result.changes]
             if result.repositories:
                 print(f"  Not tracked: {', '.join(result.repositories)} (a separate repository inside the project)", file=err)
-            uncovered = sorted(set(result.changed) - set(paths))
+            by_tools = sorted(set(result.changed) - set(paths))
+            uncovered = by_tools + sorted(set(result.ignored) - set(by_tools))
             if uncovered:
-                print(f"  Also changed, not covered by undo: {', '.join(uncovered)} (git ignores them, or they are inside another "
+                more = f" and {len(uncovered) - 8} more" if len(uncovered) > 8 else ""
+                print(f"  Also changed, not covered by undo: {', '.join(uncovered[:8])}{more} (git ignores them, or they are inside another "
                       "repository)", file=err)
-                paths += uncovered
+                paths += by_tools
             if result.changes:
                 print(f"  Undo all changes of this run: harness undo {result.run_dir}", file=err)
         else:

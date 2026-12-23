@@ -70,6 +70,7 @@ class Result:
     changed: list[str] = field(default_factory=list)   # files written by the edit and write tools
     changes: list[dict[str, Any]] | None = None         # every file the run changed, from the snapshots; None if not known
     repositories: list[str] = field(default_factory=list)   # folders that are separate repositories: not in the snapshots
+    ignored: list[str] = field(default_factory=list)        # changed files that git ignores: not in the snapshots
 
     @property
     def ok(self) -> bool:
@@ -653,12 +654,14 @@ class Agent:
             problems = [f"the turn limit of {c.max_turns} was reached"]
         elif status == TOKEN_LIMIT:
             problems = [f"the token limit of {c.max_tokens} was reached"]
+        ignored: list[str] = []
         # Only a full list is given as the list of changes: if snapshots stopped during the run, later changes are not known.
         if self.checkpoints is not None and self.checkpoints.ok and self.checkpoints.start and self.checkpoints.last:
             try:
                 self.result_changes = self.checkpoints.changes(self.checkpoints.start, self.checkpoints.last)
                 self.result_repositories = self.checkpoints.repositories(self.checkpoints.last)
                 self.transcript.event("changes", files=self.result_changes, repositories=self.result_repositories)
+                ignored = self.checkpoints.ignored_changes()
             except CheckpointError as e:
                 self.result_changes = None
                 self.transcript.event("checkpoints_off", reason=str(e))
@@ -669,7 +672,7 @@ class Agent:
             answer = next((m.text for m in reversed(self.messages) if m.role == "assistant" and m.text), "")
         self.transcript.end(status, answer, {**{k: v for k, v in asdict(self.usage).items() if k != "extra"}, "tokens": self.usage.tokens})
         return Result(status, answer, self.usage, self.run_dir, problems, sorted(self.ctx.changed), self.result_changes,
-                      self.result_repositories)
+                      self.result_repositories, ignored)
 
     def _add(self, m: Message) -> None:
         self.messages.append(m)

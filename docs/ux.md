@@ -98,8 +98,9 @@ edit, new file and command, and shows what will happen:
 - `harness undo RUN_DIR` puts everything back. It refuses (unless `--force`) when a file was changed again after the
   run, when putting a file back would delete something that is not the run's, or when snapshots stopped during the
   run. It never follows a link out of the project, and never runs if the snapshot store would be inside the project.
-- Not covered, and said so at the end of the run: files that git ignores (such as `.env`) and files inside another
-  repository in the project. Not said at the end: a folder that the run turns into its own repository.
+- Not covered, and said so at the end of the run (the first 8 by name): files that git ignores, such as `.env` or a
+  package in `node_modules/`, also when a command changed them, and files inside another repository in the project.
+  Not said at the end: a folder that the run turns into its own repository.
 
 ## 6. The summary at the end
 

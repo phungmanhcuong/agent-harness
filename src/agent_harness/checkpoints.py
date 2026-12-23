@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from .workspace import outside_program
 
 TIMEOUT = 60
 EXCLUDE = (".harness/", "node_modules/", ".venv/", "venv/", "__pycache__/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/")
+CACHE = re.compile(r"(?:^|/)(?:\.harness|__pycache__|\.\w+_cache)/")   # left out, and not worth a word either
 # Highest-priority attributes: no conversion of any kind, so a snapshot holds the bytes as they are on disk.
 ATTRIBUTES = "* -text -ident -filter !eol !working-tree-encoding\n"
 SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.quotepath=false",
@@ -80,6 +82,7 @@ class Checkpoints:
         self.last: str | None = None
         self.files = ""   # git's id of the project's content at the last snapshot: the same files give the same id
         self.seeded = False
+        self.begun = time.time()
         self.left_out: list[str] = []
         if self.exclude.exists():   # a later Checkpoints for the same run (undo) keeps the folders left out before
             for line in self.exclude.read_text(encoding="utf-8").splitlines():
@@ -210,6 +213,22 @@ class Checkpoints:
             out.append({"path": path, "status": status.get(path, "modified"),
                         "added": None if added == "-" else int(added), "removed": None if removed == "-" else int(removed)})
         return sorted(out, key=lambda c: c["path"])
+
+    def ignored_changes(self) -> list[str]:
+        """Files changed since this run (or its resume) began that no snapshot covers, because git ignores them: .env, a package
+        in node_modules/. A deleted one is not seen."""
+        try:
+            names = self._git("ls-files", "-z", "--others", "--ignored", "--exclude-standard").split("\0")
+        except CheckpointError:
+            return []
+        out = []
+        for name in names:
+            try:   # ctime: unlike the file's own date, a program cannot set it
+                if name and not CACHE.search(name) and (self.root / name).lstat().st_ctime >= self.begun:
+                    out.append(name)
+            except OSError:
+                continue
+        return sorted(out)
 
     def repositories(self, tree: str) -> list[str]:
         """Folders in this snapshot that are other git repositories, and empty ones left out: their files are not

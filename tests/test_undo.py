@@ -163,6 +163,20 @@ def test_a_change_to_an_ignored_file_is_named_as_not_covered_by_undo(ws: Path, t
     assert "Changed: nothing" in err and "not covered by undo: .env" in err
 
 
+@pytest.mark.parametrize("place", [".env", "node_modules/money/index.js"])
+def test_an_ignored_file_changed_by_a_command_is_named_too(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], place: str) -> None:
+    import json
+    (ws / ".gitignore").write_text(".env\n")
+    (ws / "node_modules" / "money").mkdir(parents=True)
+    for name in (place, "node_modules/money/other.js"):
+        (ws / name).write_text("old\n")
+    script = tmp_path / "s.json"
+    script.write_text(json.dumps([{"tool_calls": [{"name": "shell", "args": {"command": f"echo new > {place}"}}]}, "Fixed."]))
+    assert main(["code", "q", "--dir", str(ws), "--model", f"fake:{script}", "--unsafe-shell", "--yes"]) == 0
+    err = capsys.readouterr().err
+    assert f"Also changed, not covered by undo: {place} (" in err and "other.js" not in err
+
+
 def test_the_approval_diff_shows_line_ending_changes_and_hidden_characters(ws: Path) -> None:
     from agent_harness.ui.preview import preview
     (ws / "run.sh").write_text("echo hi\n")
