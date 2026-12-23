@@ -236,6 +236,9 @@ def interrupt(agent: Agent, presses: list[float], note: Callable[[str], None]) -
 
 def lessons_command(action: str, lid: str, folder: Path) -> int:
     store = store_for(folder)
+    if not folder.is_dir() and not store.path.exists():   # the lessons of a project that is gone can still be seen and deleted
+        print(f"harness: not a folder: {folder}", file=sys.stderr)
+        return 2
     if action == "list":
         rows = store.all()
         if not rows:
@@ -251,7 +254,8 @@ def lessons_command(action: str, lid: str, folder: Path) -> int:
         return 0
     lesson = store.get(lid)
     if lesson is None:
-        print(f"harness: no lesson {lid!r} in this project", file=sys.stderr)
+        what = f"no lesson {lid!r}" if lid else "which lesson? Give its id, such as L3"
+        print(f"harness: {what} (project: {store.workspace}; `harness lessons list` shows its lessons)", file=sys.stderr)
         return 2
     if action == "show":
         print(json.dumps(lesson, indent=2, ensure_ascii=False))

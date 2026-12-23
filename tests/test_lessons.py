@@ -273,6 +273,13 @@ def test_the_lessons_command(ws: Path, capsys: pytest.CaptureFixture[str]) -> No
     assert main(["lessons", "approve", "L99", "--dir", str(ws)]) == 2
 
 
+def test_the_lessons_command_names_a_wrong_folder_and_a_missing_id(ws: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from agent_harness.cli import main
+    assert main(["lessons", "list", "--dir", str(ws / "typo")]) == 2 and "not a folder" in capsys.readouterr().err
+    assert main(["lessons", "approve", "--dir", str(ws)]) == 2 and "such as L3" in capsys.readouterr().err
+    assert main(["lessons", "approve", "L9", "--dir", str(ws)]) == 2 and str(ws) in capsys.readouterr().err
+
+
 def test_the_store_file_is_plain_json_lines(ws: Path) -> None:
     store_for(ws).add({"mode": "explore", "text": "T", "kind": "person", "trust": "person", "evidence": {}})
     rows = [json.loads(line) for line in store_for(ws).path.read_text().splitlines()]
