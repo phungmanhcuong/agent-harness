@@ -1047,7 +1047,8 @@ class Agent:
             self.ctx.fetched |= child.ctx.fetched  # the pages were really fetched, so the parent may cite them
             self.ctx.pages.update(child.ctx.pages)
         if result.status != DONE:
-            return f"[sub-agent {n} stopped early: {result.status}. What it had so far:]\n{result.answer or '(nothing)'}"
+            why = f" ({'; '.join(result.problems)[:300]})" if result.problems else ""
+            return f"[sub-agent {n} stopped early: {result.status}{why}. What it had so far:]\n{result.answer or '(nothing)'}"
         return result.answer
 
 

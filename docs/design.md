@@ -265,7 +265,7 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 - A child can read, search and (in `research`) use the web. It cannot write, run commands or start children.
 - Several `spawn` calls in one reply run at the same time, on up to 4 threads.
 - A child's tokens count toward the run's token limit. A child has its own turn limit (20).
-- A child that stops early returns what it has, marked as such.
+- A child that stops early returns what it has, marked as such, with the reason.
 - Pages a child fetched count as fetched for the parent's report.
 
 ## The end checks
