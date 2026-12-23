@@ -75,7 +75,8 @@ edit, new file and command, and shows what will happen:
   before it can be answered.
 - While a question is open, a line that is an answer answers it: `y`, `yes`, `n`, `no`, `a`, `s`, or `n` / `no`
   followed by a reason (so "no rush, also check the tests" is a no, with that sentence as the reason). Any other line
-  is sent as a message, and the question stays open.
+  is sent as a message, and the question stays open. Several lines pasted at once are one message: a `y` among them
+  answers nothing.
 - **Against prompt fatigue:** "yes to all file changes" (edits and new files) for the rest of the run, and "yes to
   this same command". `--yes` asks nothing at all. Explore and research mode never ask: explore changes nothing, and research writes only its report.
 - Nobody there: no questions. "Someone is there" means the harness's input is a terminal (or the web page is

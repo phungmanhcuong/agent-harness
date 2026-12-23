@@ -9,6 +9,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from agent_harness.inbox import Inbox
 from agent_harness.ui.input import TerminalInput, start_reader, visible
 from agent_harness.ui.terminal import TerminalView
@@ -166,3 +168,28 @@ def test_the_lesson_hint_names_the_project() -> None:
 def test_yes_to_all_says_it_covers_new_files_too() -> None:
     from agent_harness.ui.input import choices
     assert "file changes" in choices("write") and "file changes" in choices("edit")
+
+
+@pytest.mark.parametrize("ready, texts", [(True, ["one\ntwo\n"]), (OSError, ["one\n", "two\n"])])
+def test_lines_are_read_also_where_the_system_cannot_tell_a_paste(monkeypatch: pytest.MonkeyPatch, ready: Any, texts: list[str]) -> None:
+    def select(r: list, *rest: object) -> tuple[list, list, list]:
+        if ready is OSError:
+            raise OSError("as on Windows, for anything but a socket")
+        return r, [], []
+
+    class Terminal(io.StringIO):
+        ends = 0
+
+        def isatty(self) -> bool:   # closed after its two lines and one more end
+            return self.ends < 2
+
+        def readline(self, size: int | None = -1) -> str:   # type: ignore[override]
+            line = super().readline()
+            self.ends += not line
+            return line
+
+    monkeypatch.setattr("agent_harness.ui.input.select.select", select)
+    got: list[str] = []
+    t = start_reader(Terminal("one\ntwo\n"), got.append)
+    t.join(5)
+    assert got == texts and not t.is_alive()

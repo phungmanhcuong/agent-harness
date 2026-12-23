@@ -7,6 +7,7 @@ that was being typed when a question appeared can never approve or refuse anythi
 
 from __future__ import annotations
 
+import select
 import sys
 import threading
 import time
@@ -100,7 +101,7 @@ class TerminalInput:
             if word in ("y", "yes") and not rest:
                 self._answered = question["id"]
                 self.post({"type": "answer", "id": question["id"], "answer": "yes"})
-            elif word in ("n", "no"):
+            elif word in ("n", "no") and "\n" not in text:   # several lines are a paste, never an answer
                 # "n wrong file": the reason is "wrong file". "no need to touch docs": the whole sentence is the reason.
                 reason = rest.strip() if word == "n" else text
                 self._answered = question["id"]
@@ -135,10 +136,25 @@ def start_reader(stream: TextIO, handle: Callable[[str], None]) -> threading.Thr
     """Read lines from the terminal in the background until it closes."""
     raw = getattr(stream, "buffer", None)   # read bytes when we can: a bad byte is replaced, the rest of the line is kept
 
+    def one_line() -> str:
+        return raw.readline().decode("utf-8", errors="replace") if raw is not None else stream.readline()
+
+    def pasted() -> bool:
+        """Is another line there already? Then both were pasted: nobody types that fast."""
+        try:
+            return stream.isatty() and bool(select.select([stream], [], [], 0.05)[0])
+        except (ValueError, OSError):   # Windows cannot tell: each line is handled alone there
+            return False
+
     def read() -> None:
         while True:
             try:
-                line = raw.readline().decode("utf-8", errors="replace") if raw is not None else stream.readline()
+                line = one_line()
+                while line.endswith("\n") and pasted():   # one text, so a "y" in a pasted log is not taken as an answer
+                    more = one_line()
+                    if not more:
+                        break
+                    line += more
                 if not line and stream.isatty():   # Ctrl-D ends one read, not the terminal: an open question still needs its answer
                     time.sleep(0.2)
                     continue

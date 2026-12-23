@@ -221,3 +221,16 @@ def test_ctrl_d_does_not_end_the_typing(tmp_path: Path) -> None:
     time.sleep(1)
     s.type("y\n")
     assert s.finish(8) == 0 and "→ yes" in s.out
+
+
+def test_a_y_inside_a_paste_approves_nothing(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [READ, EDIT, "I left shop/cart.py:7 as it was."])
+    s = Session(["code", "fix the discount", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("y yes")
+    time.sleep(1)
+    s.type("This is what I saw:\nContinue? [y/n]\ny\nInstalled 3 packages\n")
+    s.read_until("The question is still open")
+    s.type("n\n")
+    assert s.finish() == 0 and "→ yes" not in s.out
+    record = next((ws / ".harness" / "runs").glob("*/transcript.jsonl")).read_text()
+    assert r"Message from the person: This is what I saw:\nContinue? [y/n]\ny\nInstalled 3 packages" in record
