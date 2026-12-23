@@ -132,14 +132,16 @@ def test_a_message_typed_while_the_agent_works_reaches_it(tmp_path: Path) -> Non
 
 
 def test_ctrl_c_pauses_and_enter_continues(tmp_path: Path) -> None:
-    ws, script = project(tmp_path, [{"wait": 1.5, **READ}, "The discount is at shop/cart.py:7"])
+    ws, script = project(tmp_path, [{"wait": 1.5, **READ}, {"wait": 1.5, **READ}, "The discount is at shop/cart.py:7"])
     s = Session(["explore", "where is the discount?", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
     s.read_until("Type a message")
-    s.proc.send_signal(signal.SIGINT)
-    s.read_until("Pausing after this step")
-    s.read_until("⏸  Paused.")
-    s.type("\n")
-    s.read_until("▶ Continuing.")
+    for _ in range(2):                              # the second time too: after a continue, Ctrl-C is a first press again
+        s.out = ""
+        s.proc.send_signal(signal.SIGINT)
+        s.read_until("Pausing after this step")
+        s.read_until("⏸  Paused.")
+        s.type("\n")
+        s.read_until("▶ Continuing.")
     assert s.finish() == 0
 
 

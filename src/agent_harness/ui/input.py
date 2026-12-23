@@ -56,10 +56,10 @@ class TerminalInput:
     """Turns typed lines into inbox entries. `pending()` gives the open question ({"id", "kind"}) or None."""
 
     def __init__(self, post: Callable[[dict[str, Any]], None], pending: Callable[[], dict[str, Any] | None],
-                 paused: Callable[[], bool], show: Callable[[str], None]) -> None:
+                 paused: Callable[[], float], show: Callable[[str], None]) -> None:
         self.post, self.pending, self.paused, self.show = post, pending, paused, show
         self._answered: object = None   # the id of the question this terminal last answered
-        self._resumed = False           # a continue was already sent for the pause now on
+        self._resumed = 0.0             # the pause for which a continue was already sent
 
     @staticmethod
     def _answer_word(text: str) -> bool:
@@ -71,8 +71,6 @@ class TerminalInput:
         text = line.strip()
         if any(len(part.encode("utf-8", "replace")) >= MAX_LINE for part in line.split("\n")):
             self.show(f"   Only the first {MAX_LINE:,} bytes of your line arrived: a terminal passes on no more. Put a long text into a file and name it.")
-        if not self.paused():
-            self._resumed = False   # here, at the top: every path below may return early
         if text == "/stop":   # works at any moment, also while a question waits
             self.post({"type": "stop"})
             self.show("   Stopping after the step in progress.")
@@ -121,14 +119,14 @@ class TerminalInput:
                     self.post({"type": "message", "text": text})
                 self.show(("   That was sent as a message. " if text else "   ") + "The question is still open:\n" + choices(kind))
             return
-        if self.paused():
+        if pause := self.paused():
             if text == "/stop":
                 self.post({"type": "stop"})
             elif text:
                 self.post({"type": "message", "text": text})
-            if text != "/stop" and not self._resumed:   # one continue per pause: a second could cancel someone's new pause
+            if text != "/stop" and pause != self._resumed:   # one continue per pause: a second could cancel someone's new pause
                 self.post({"type": "resume"})
-                self._resumed = True
+                self._resumed = pause
             return
         if text == "/stop":
             self.post({"type": "stop"})

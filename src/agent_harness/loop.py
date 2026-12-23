@@ -175,7 +175,7 @@ class Agent:
         self._stop_requested = threading.Event()
         self._pause_requested = threading.Event()
         self._resume_requested = threading.Event()
-        self.paused = False
+        self.paused = 0.0           # when the pause now on began; 0 = not paused
         self.pending: dict[str, Any] | None = None     # the question waiting for a person, if any
         self._answers: dict[str, list[dict[str, Any]]] = {}   # every answer posted, per question id
         self._allow_all_edits = False
@@ -932,7 +932,8 @@ class Agent:
                 if not root._pause_requested.is_set() or root._stop_requested.is_set():
                     break   # the pause ended just now (another sub-agent left it)
                 newly = not root.paused
-                root.paused = True
+                if newly:
+                    root.paused = time.monotonic()
             if newly:
                 root.transcript.event("paused")   # also a new pause right after another sub-agent left the last one
             while (root._pause_requested.is_set() and root.paused
@@ -978,7 +979,7 @@ class Agent:
         if not self._pause_requested.is_set() or self._stop_requested.is_set():
             return
         with self._inbox_lock:
-            self.paused = True
+            self.paused = time.monotonic()
         self.transcript.event("paused")
         while True:
             while not (self._resume_requested.is_set() or self._stop_requested.is_set()):
@@ -995,7 +996,7 @@ class Agent:
         with self._inbox_lock:
             if not (self._resume_requested.is_set() or self._stop_requested.is_set()):
                 return False
-            self.paused = False
+            self.paused = 0.0
             self._resume_requested.clear()
             self._pause_requested.clear()
             self.ctx.cancel.clear()

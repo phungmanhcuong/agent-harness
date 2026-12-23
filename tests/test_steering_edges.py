@@ -614,12 +614,12 @@ def test_files_the_end_check_writes_are_in_the_change_list(ws: Path) -> None:
 
 def test_after_answering_a_question_a_later_pause_can_be_continued() -> None:
     posted: list[dict[str, Any]] = []
-    state: dict[str, Any] = {"paused": True, "question": None}
-    box = TerminalInput(posted.append, lambda: state["question"], lambda: bool(state["paused"]), lambda s: None)
+    state: dict[str, Any] = {"paused": 1.0, "question": None}
+    box = TerminalInput(posted.append, lambda: state["question"], lambda: float(state["paused"]), lambda s: None)
     box.handle("")                                                       # continue the first pause
-    state.update(paused=False, question={"id": "q1", "kind": "question", "shown_at": 0.0})
+    state.update(paused=0.0, question={"id": "q1", "kind": "question", "shown_at": 0.0})
     box.handle("Postgres")                                               # answer a question
-    state.update(paused=True, question=None)                             # a new pause
+    state.update(paused=2.0, question=None)                             # a new pause
     box.handle("")
     assert [p["type"] for p in posted] == ["resume", "answer", "resume"]
 
