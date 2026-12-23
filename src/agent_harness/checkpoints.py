@@ -74,6 +74,7 @@ class Checkpoints:
         self.seed = store / "last.index"     # the index of the last snapshot of any run: git need not read every file again
         self.index = Path(run_dir) / index_name
         self.exclude = Path(run_dir) / f"{index_name}.exclude"   # folders left out for this run (empty repositories)
+        self.there = Path(run_dir) / f"{index_name}.there"   # what git ignored in the project when the run began
         self.git = outside_program("git", self.root) or ""
         self.ok = bool(self.git)
         self.reason = "" if self.ok else "git is not installed (one inside the project is not used)"
@@ -176,6 +177,8 @@ class Checkpoints:
             tree = self.tree()
             if not own and tree == self.files:
                 return self.last
+            if self.start is None:   # if the run changes .gitignore, these files will look new, but they were there
+                self.there.write_text(self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"), encoding="utf-8")
             commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
             # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
             fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
@@ -237,6 +240,10 @@ class Checkpoints:
             elif part:
                 now.add(part)
         changes = self.changes(taken[0], taken[-1])
+        there = sorted(self.there.read_text(encoding="utf-8").split("\0")) if self.there.exists() else []
+        # git names a wholly ignored folder once ("build/"), and a folder with some ignored files together with these files.
+        folders = tuple(p for p, after in zip(there, [*there[1:], ""], strict=False) if p.endswith("/") and not after.startswith(p))
+        runs -= {c["path"] for c in changes if c["status"] == "added" and (c["path"] in there or c["path"].startswith(folders))}
         paths = [c["path"] for c in changes]
         return [c for c in changes if c["path"] in runs], [p for p in paths if p in runs & others], [p for p in paths if p not in runs]
 
@@ -387,5 +394,5 @@ def _undo(run_dir: Path, force: bool) -> str:
     Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped + left + foreign, forced=force)
     note = f" Left alone, because a folder on the way is now a link: {', '.join(skipped)}." if skipped else ""
     note += f" Left alone, because they are separate repositories: {', '.join(left)}." if left else ""
-    note += f" Left alone, because the run did not change them: {', '.join(foreign)}." if foreign else ""
+    note += f" Left alone, because they were there before the run (git ignored them, so no snapshot has them), or someone else changed them: {', '.join(foreign)}." if foreign else ""
     return f"{len(done)} files put back as they were before the run: {describe(done)}.{note}"

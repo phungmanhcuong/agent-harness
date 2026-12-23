@@ -597,3 +597,16 @@ def test_undo_refuses_a_file_that_the_run_and_someone_else_changed(ws: Path, fir
     assert "mine" in (ws / "README.md").read_text()
     undo(a.run_dir, force=True)
     assert (ws / "README.md").read_text() == before
+
+
+@pytest.mark.parametrize("change", ["echo '*.log' > .gitignore", "rm .gitignore"])
+def test_undo_never_deletes_files_that_git_ignored_before_the_run(ws: Path, change: str) -> None:
+    """The run changes .gitignore, so files that were always there look new."""
+    (ws / ".gitignore").write_text(".env\nbuild/\nsub/*.db\n")
+    mine = [".env", "build/deep/out.bin", "sub/data.db"]
+    for name in mine:
+        (ws / name).parent.mkdir(parents=True, exist_ok=True)
+        (ws / name).write_text("mine\n")
+    a = run_code(ws, [calls(call("shell", command=f"{change}; echo n > new.txt; echo n > sub/new.txt")), "Done"])
+    assert "there before the run" in undo(a.run_dir) and all((ws / f).exists() for f in mine)
+    assert not (ws / "new.txt").exists() and not (ws / "sub" / "new.txt").exists()
