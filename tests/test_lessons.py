@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from agent_harness import Agent, Config, FakeModel, Message, Reply, call, calls
-from agent_harness.lessons import redact, refuse_reason, store_for
+from agent_harness.lessons import LessonStore, redact, refuse_reason, store_for
 from agent_harness.loop import DONE
 from agent_harness.tools.shell import sandbox_kind
 
@@ -881,3 +881,21 @@ def test_a_corrected_lesson_is_not_taken_for_the_old_one(ws: Path, old: str, new
     assert store.similar(new, "code", "person") is None
     same = store.similar(old, "code", "person")
     assert same is not None and same["id"] == "L1"
+
+
+def test_a_full_disk_at_the_end_does_not_cost_a_run_its_result(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def full(self: LessonStore, lesson: dict[str, Any]) -> str:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(LessonStore, "add", full)
+    events: list[dict[str, Any]] = []
+    r = Agent(Model(explore_fix(ws)), ws, Config(), listeners=[lambda lb, row: events.append(row)]).run("Where is parse_config?")
+    assert r.status == DONE and r.answer == "It is at src/app.py:4."
+    assert any(e.get("name") == "lesson_failed" and "No space left" in str(e.get("reason")) for e in events)
+
+
+def test_a_damaged_store_does_not_stop_a_run(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "T", "kind": "person", "trust": "person", "evidence": {}})
+    store.path.write_bytes(store.path.read_bytes() + b"\xff\n")
+    assert Agent(Model(["It is at src/app.py:4."]), ws, Config()).run("q").status == DONE

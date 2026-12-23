@@ -288,7 +288,7 @@ class Agent:
             return
         try:
             chosen = store.select(self._task, self.mode.name, self.ctx.workspace.root, self.config.use_unapproved_lessons)
-        except OSError as e:
+        except Exception as e:   # lessons are extra: a run goes on without them
             self.transcript.event("lessons_unavailable", reason=str(e))
             return
         self._lessons_shown = chosen
@@ -683,7 +683,10 @@ class Agent:
             except CheckpointError as e:
                 self.result_changes = None
                 self.transcript.event("checkpoints_off", reason=str(e))
-        self._learn(status, answer)
+        try:
+            self._learn(status, answer)
+        except Exception as e:   # lessons are extra: a full disk or a damaged store must not cost the run its result
+            self.transcript.event("lesson_failed", reason=f"{type(e).__name__}: {e}")
         self.usage.seconds = self._elapsed()
         self.transcript.event("finished", usage=self._snapshot())   # the final figures, where a resume reads them
         if status != DONE:   # not an accepted answer: show the latest thing the model said
