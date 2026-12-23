@@ -186,3 +186,14 @@ def test_an_open_page_stays_counted_where_select_poll_does_not_exist(live: WebPa
     still = live.streams
     s.close()
     assert still == 1
+
+
+# -- what a person noticed when using the page ----------------------------------------------------------------
+
+
+def test_the_page_opens_again_when_a_run_is_resumed(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert 'if (row.name === "resumed") {' in body
+    then = body.split('if (row.name === "resumed") {')[1].split("\n  }")[0]
+    assert 'busy(["send", "pause", "resume", "stop", "message"], false)' in then and 'setStatus("working")' in then
+    assert "openApproval = openQuestion = null" in then                            # a card from before the cut is not left open

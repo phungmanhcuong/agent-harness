@@ -326,6 +326,7 @@ input,textarea{font:inherit;width:100%;padding:6px 8px;border-radius:6px;border:
 const key = new URLSearchParams(location.hash.slice(1)).get("key");
 history.replaceState(null, "", location.pathname);   // the key does not stay in the address bar or the history
 const $ = (id) => document.getElementById(id);
+const talk = $("message").placeholder;
 let openApproval = null, openQuestion = null;
 function text(el, value) { el.textContent = value; }
 function line(t, style) {
@@ -348,6 +349,10 @@ function handle(ev) {
   for (const [t, style] of ev.lines) line(t, style);
   const row = ev.row;
   if (row.label) return;   // a sub-agent's rows are lines only, never page state (plan, cards, pause, status)
+  if (row.name === "resumed") {   // the run goes on after its end, or after it was cut: open the page again, drop cards that nobody waits for
+    openApproval = openQuestion = null; for (const id of ["approval", "question", "resume"]) $(id).classList.add("hidden");
+    $("pause").classList.remove("hidden"); busy(["send", "pause", "resume", "stop", "message"], false); $("message").placeholder = talk; setStatus("working");
+  }
   if (row.type === "start" && !row.label) { text($("task"), row.task + "  (" + row.mode + " mode)"); setStatus("working"); }
   if (row.name === "plan") {
     const marks = {done: "✓", doing: "▶", todo: "○"}; const box = $("plan"); box.textContent = ""; box.className = "";
