@@ -104,6 +104,8 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
   are not loaded. The prompt is sent as it is (`verbatim_prompts`): by default Claude Code replaces an `@/path` in a
   prompt by that file's content, so a web page could have had any file sent to the model. What the CLI reads for itself on this machine (its login, managed policy) is outside the
   harness's control and was not examined.
+- **No second copy of the conversation.** Claude Code normally keeps a session file for every call in
+  `~/.claude/projects`. The harness makes one call per step and turns this off; its own record is in the run folder.
 - **A guard:** if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or any `CLAUDE_CODE_USE_*`
   switch (Bedrock, Vertex and the like) is set, the Claude CLI bills that key instead of the login, so the model
   refuses to start unless `--allow-api-key` is given.

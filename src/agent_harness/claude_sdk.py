@@ -123,6 +123,8 @@ class ClaudeSDKModel:
                 # The prompt holds files, pages and command output. Without this, an @/path in them makes Claude Code itself
                 # read that file, outside every rule of this harness, and send it to the model.
                 verbatim_prompts=True,
+                # No session file: Claude Code would keep one per call, each with the whole conversation, in ~/.claude/projects.
+                env={"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1"},
             )
             # Also when the wait is cancelled (a timeout), the SDK's stream and its CLI process are closed
             # here, before the folder goes away.
