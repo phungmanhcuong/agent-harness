@@ -302,7 +302,8 @@ line, written as things happen: the start, every message, each compaction with t
 events, the end), one `sub-N.jsonl` per sub-agent and `outputs/` for large tool results. codex, gemini-cli and
 pi use the same kind of file.
 
-`harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. The workspace, the mode, the
+`harness resume RUN_DIR` rebuilds the conversation from the transcript and continues. A run that is still going in
+another terminal can be neither resumed nor undone (a lock on its record, not on Windows). The workspace, the mode, the
 check command, the report folder, the limits and the `--net`, `--unsafe-shell` and `--read-workspace` choices
 come from the record, and the command prints them before it starts. Resume only a run folder you trust: its
 record decides which command is run as the check, whether the shell has a sandbox and a network, and which

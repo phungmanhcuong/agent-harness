@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +116,28 @@ def test_a_resumed_run_asks_only_when_someone_is_there_now(ws: Path, monkeypatch
     assert main(["resume", str(first.run_dir), "--max-turns", "5"]) == 0
     system, _, tools = model.calls[0]
     assert ("ask" in [t["name"] for t in tools]) == ("ask tool" in system) == now
+
+
+def test_only_one_process_works_on_a_run(ws: Path, tmp_path: Path) -> None:
+    """While it is going, a run can be neither resumed nor undone, and its record stays as it is. After a kill it can be resumed at once."""
+    from agent_harness.checkpoints import undo
+    s = script(tmp_path, [{"wait": 60, "text": "never given"}])
+    p = subprocess.Popen([sys.executable, "-m", "agent_harness.cli", "explore", "q", "--dir", str(ws), "--model", s],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        record, end = ws / "none", time.monotonic() + 20
+        while (not record.exists() or b'"message"' not in record.read_bytes()) and time.monotonic() < end:
+            time.sleep(0.05)
+            record = next(iter(ws.glob(".harness/runs/*/transcript.jsonl")), record)
+        before = record.read_bytes()
+        for act in (lambda: Agent.resume(FakeModel([ANSWER]), record.parent), lambda: undo(record.parent, force=True)):
+            with pytest.raises(ValueError, match="still going"):
+                act()
+        assert record.read_bytes() == before
+    finally:
+        p.kill()
+        p.wait()
+    assert Agent.resume(FakeModel([ANSWER]), record.parent).resume_run().status == DONE
 
 
 def script(tmp_path: Path, steps: list) -> str:

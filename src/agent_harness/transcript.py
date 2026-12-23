@@ -7,12 +7,18 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .messages import Message
+
+try:
+    import fcntl
+except ImportError:   # not on Windows: no lock between processes there
+    fcntl = None  # type: ignore[assignment]
 
 Listener = Callable[[str, dict[str, Any]], None]
 
@@ -111,6 +117,22 @@ def _row(raw: bytes) -> dict[str, Any]:
     elif kind == "event" and row.get("name") == "fetched" and not (isinstance(row["urls"], list) and all(isinstance(u, str) for u in row["urls"])):
         raise ValueError("urls is not a list of texts")
     return row
+
+
+@contextmanager
+def alone(record: Path) -> Iterator[None]:
+    """Work on a run's record as the only process: a ValueError if another one is working on it. The system takes the lock
+    back when a process ends, however it ends, so a killed run can go on at once."""
+    with record.open("r+b") as f:
+        if fcntl is not None:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("this run is still going, in another terminal or program. Follow it with `harness watch RUN_DIR`, or "
+                                 "stop it first with `harness say RUN_DIR --stop`") from None
+            except OSError:
+                pass   # a disk without such locks
+        yield
 
 
 def repair(path: Path) -> None:

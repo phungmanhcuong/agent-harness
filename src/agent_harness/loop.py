@@ -28,7 +28,7 @@ from .tools import ASK, CHECK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Too
 from .tools.check import CHECK_TOOL
 from .tools.plan import PLAN_TOOL
 from .tools.web import load_page
-from .transcript import PERSON, Listener, Transcript, load, repair
+from .transcript import PERSON, Listener, Transcript, alone, load, repair
 from .ui.input import visible
 from .ui.preview import preview
 from .workspace import Denied, Workspace
@@ -437,10 +437,11 @@ class Agent:
         cfg = {k: v for k, v in asdict(self.config).items() if k != "options"}
         self.transcript.start(self.mode.name, task, cfg)
         self._task = task
-        self._choose_lessons()
-        self._snapshot_files("start")
-        self._add(Message("user", task))
-        return self._loop()
+        with alone(self.transcript.path):
+            self._choose_lessons()
+            self._snapshot_files("start")
+            self._add(Message("user", task))
+            return self._loop()
 
     def _check_can_run(self) -> None:
         """Say at once that the check command cannot run here, not after all the work."""
@@ -466,8 +467,9 @@ class Agent:
     def resume(cls, model: Model, run_dir: Path | str, listeners: list[Listener] | None = None, **changes: Any) -> Agent:
         """An agent that continues the run recorded in run_dir. Call .resume_run() on it."""
         run_dir = Path(run_dir).resolve()
-        repair(run_dir / "transcript.jsonl")
-        loaded = load(run_dir / "transcript.jsonl")
+        with alone(run_dir / "transcript.jsonl"):
+            repair(run_dir / "transcript.jsonl")
+            loaded = load(run_dir / "transcript.jsonl")
         saved = dict(loaded.start.get("config", {}))
         saved.update(changes)
         counted = ("model_calls", "input_tokens", "output_tokens", "tool_calls", "compactions", "seconds", "cost_usd")
@@ -544,6 +546,10 @@ class Agent:
         return agent
 
     def resume_run(self) -> Result:
+        with alone(self.transcript.path):
+            return self._resume_run()
+
+    def _resume_run(self) -> Result:
         end = self._finished
         if end is not None and end.get("status") == DONE:
             raise ValueError("this run already finished with status done; start a new run instead")

@@ -292,16 +292,24 @@ def _not_the_runs(root: Path, rel: str, added: set[str]) -> list[str]:
 
 def undo(run_dir: Path, force: bool = False) -> str:
     """Put every file the run changed back as it was before the run. Refuses files changed after the run, unless forced."""
-    from .transcript import Transcript, load
+    from .transcript import alone
 
     run_dir = Path(run_dir).resolve()
+    with alone(run_dir / "transcript.jsonl"):
+        return _undo(run_dir, force)
+
+
+def _undo(run_dir: Path, force: bool) -> str:
+    from .transcript import Transcript, load
+
     loaded = load(run_dir / "transcript.jsonl")
     if not loaded.checkpoints:
         raise ValueError("this run has no snapshots (it was not a code run, or git was missing), so it cannot be undone")
     if loaded.undone:
         raise ValueError("this run was already undone")
     if loaded.end is None and not force:
-        raise ValueError("the run has not ended: stop it first (harness say RUN_DIR --stop), or use --force")
+        raise ValueError("this run was cut off before its end, so what its last step changed is not known. Nothing was undone. Continue it with harness "
+                         "resume, or use --force to put back what the snapshots show.")
     if loaded.checkpoints_stopped and not force:
         raise ValueError(f"snapshots stopped during this run ({loaded.checkpoints_stopped[:200]}), so changes made after that are "
                          "not known. Nothing was undone. Use --force to put back only what the snapshots show.")
