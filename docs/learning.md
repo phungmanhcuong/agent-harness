@@ -65,7 +65,8 @@ count.
   project folder. A cloned repository cannot ship lessons, and the agent cannot change them. If the store would be
   inside the project (for example `HARNESS_HOME` points there), lessons are turned off for the run.
 - Secrets are removed before anything is stored: keys and tokens of the common services, private keys (also cut
-  ones), passwords in `name=value`, `"name": "value"` and URL form, Bearer and Basic logins.
+  ones), passwords in `name=value`, `"name": "value"` and URL form, `--password x`, "the password is x1", Bearer and Basic
+  logins.
 - A lesson with a link, with instructions about the model's rules ("ignore previous ..."), or with a way to switch
   off a check (`--no-verify`, `verify=False`, `curl | sh`) is refused.
 

@@ -943,3 +943,11 @@ def test_only_files_that_were_there_can_make_a_lesson_out_of_date(ws: Path) -> N
     assert usable() == ["L1", "L2", "L3"]          # names of products, and of a file that must not be there
     (ws / "src" / "app.py").unlink()
     assert usable() == ["L1", "L2"]
+
+
+def test_passwords_as_people_write_them_are_removed_and_ordinary_text_stays() -> None:
+    raw = ["DB_PASS=hunter2", "export SMTP_PASS='hunter2'", "passphrase: hunter2", "redis://:hunter2@cache:6379/0", "mysql --password hunter2 shop",
+           "the password of the test database is hunter2"]
+    assert "hunter2" not in redact("\n".join(raw)) and redact("\n".join(raw)).count("[REDACTED]") == len(raw)
+    plain = "PASS: test_fee, TESTS_PASSED = 12, the password is required, http://localhost:80/a@b, --password-file x"
+    assert redact(plain) == plain

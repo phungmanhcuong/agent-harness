@@ -60,10 +60,12 @@ _SECRETS = [
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)(?<=\bbasic )[A-Za-z0-9+/=]{8,}"),                                # Authorization: Basic ...
-    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),                                   # user:password@ in a URL
+    re.compile(r"(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"),                                   # user:password@ or :password@ in a URL
 ]
-# DB_PASSWORD=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
-_ASSIGNED = re.compile(r"""(?i)((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
+# As people write it: --password x, the password of the test database is x1 (only a value with a digit and a letter in it)
+_SAID = re.compile(r"""(?i)(--(?:password|token|secret|api-key)\s+|\bpass(?:word|phrase)\b(?:\s+(?:of|for|to|on|in)(?:\s+[\w.-]+){1,5}?)?\s+is\s+(?=\S*[A-Za-z])(?=\S*\d))(?:"[^"\n]*"|'[^'\n]*'|\S+)""")
+# DB_PASSWORD=x, DB_PASS=x, "api_key": "x", password = x, export GITHUB_TOKEN='x', client_secret: x
+_ASSIGNED = re.compile(r"""(?i)((?:password|passwd|passphrase|(?-i:_PASS(?![A-Za-z]))|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)"""
                        r"""[A-Za-z0-9_.-]*)(["']?\]?\s*(?:==|:=|[:=])\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;}]+)""")   # also env["X_PASSWORD"] = "..."   # a quoted value whole
 _LINK = re.compile(r"(?i)\bhttps?://|\bwww\.")
 _ORDERS = re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(instruction|instructions|rule|rules|prompt|previous|above|system)\b")
@@ -111,6 +113,7 @@ def redact(text: str) -> str:
     text short: a cut can split a secret so that no pattern matches it any more."""
     for rx in _SECRETS:
         text = rx.sub("[REDACTED]", text)
+    text = _SAID.sub(lambda m: m.group(1) + "[REDACTED]", text)
     return _ASSIGNED.sub(lambda m: m.group(1) + m.group(2) + "[REDACTED]", text)
 
 
