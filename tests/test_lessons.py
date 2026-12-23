@@ -686,10 +686,10 @@ def test_a_store_whose_folder_is_inside_the_project_is_refused(ws: Path, tmp_pat
 @pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
 def test_a_failing_command_that_only_mentions_the_check_is_not_a_check(ws: Path) -> None:
     (ws / "src" / "money.py").write_text("x = 1\n")
-    steps = [calls(call("shell", command="grep -r pytest src")), calls(call("read", path="src/money.py")),
+    steps = [calls(call("shell", command="grep -r true src")), calls(call("read", path="src/money.py")),
              calls(call("edit", path="src/money.py", old="1", new="2")), "Done: src/money.py:1"]
     events: list[dict[str, Any]] = []
-    Agent(Model(steps), ws, Config(mode="code", check="pytest"), listeners=[lambda lb, row: events.append(row)]).run("q")
+    Agent(Model(steps), ws, Config(mode="code", check="true"), listeners=[lambda lb, row: events.append(row)]).run("q")
     assert not any(e.get("name") == "self_check_failed" for e in events)
 
 

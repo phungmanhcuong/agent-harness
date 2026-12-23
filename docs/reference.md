@@ -46,7 +46,7 @@ Run them as `uv run harness ...` from the repository, or as `harness ...` once t
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--check CMD` | none | A command the harness runs when the model says it is done, in the same sandbox. The run is done only if it exits with 0; the end of the run shows its last lines, because `pytest \| tail`, say, exits with the code of `tail`. Without it nothing is checked, and the end of the run says so. |
+| `--check CMD` | none | A command the harness runs with `/bin/sh` when the model says it is done, in the same sandbox. The run is done only if it exits with 0; the end of the run shows its last lines, because `pytest \| tail`, say, exits with the code of `tail`. Without it nothing is checked, and the end of the run says so. |
 | `--net` | off | Let shell commands use the network. |
 | `--unsafe-shell` | off | Run shell commands without a sandbox. |
 | `--yes` | off | Do not ask before edits, new files and commands. Without it, code mode asks whenever it runs in a terminal (someone can answer); when it does not (a script, CI), it never asks. |
@@ -109,7 +109,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `stuck` | The same tool call returned the same result 5 times, with no new change to a file in between | 1 |
 | `model_error` | The model could not be reached, 3 times in a row | 1 |
 | `stopped` | A person asked it to stop (`harness say --stop`, or from the terminal) | 1 |
-| | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login, a `--check` without a working sandbox | 2 |
+| | The run could not start: a wrong option, a missing folder, a damaged record, a blocked login, a `--check` that cannot start (its command is not found, or no sandbox works) | 2 |
 
 ## End checks
 

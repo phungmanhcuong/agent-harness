@@ -431,9 +431,23 @@ class Agent:
 
     def _check_can_run(self) -> None:
         """Say at once that the check command cannot run here, not after all the work."""
-        if self.config.check and self.mode.name == "code" and not self.config.unsafe_shell and not shell.sandbox_kind():
+        words = self.config.check.split()
+        if not words or self.mode.name != "code":
+            return
+        try:
+            if not self.config.unsafe_shell:
+                shell.sandbox_program(self.ctx.workspace.root)   # before sandbox_kind, which starts it
+        except ToolError as e:
+            raise ValueError(f"{e} Nothing was started.") from e
+        if not self.config.unsafe_shell and not shell.sandbox_kind():
             raise ValueError("the check command needs a sandbox, and none works on this system (on Linux install bubblewrap, the program bwrap). "
                              "Nothing was started. With --unsafe-shell commands run without a sandbox.")
+        # Only a plain name: a path (./test.sh) can be what the agent is asked to write.
+        if re.fullmatch(r"[\w.+-]+", words[0]):
+            code, out = shell.run_command(self.ctx, f"command -v {words[0]}", 30)
+            if code not in (0, None):
+                raise ValueError(f"the check command cannot start: {out.strip() or words[0] + ' is not found by /bin/sh, which runs it'}. Nothing was started. "
+                                 "A program in the project's own environment needs its path (.venv/bin/...) or `uv run ...`.")
 
     @classmethod
     def resume(cls, model: Model, run_dir: Path | str, listeners: list[Listener] | None = None, **changes: Any) -> Agent:

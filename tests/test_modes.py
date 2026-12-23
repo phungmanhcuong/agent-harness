@@ -168,6 +168,16 @@ def test_a_check_without_a_sandbox_is_refused_before_any_work(ws: Path, monkeypa
     assert model.calls == [] and not (ws / "new.txt").exists()
 
 
+def test_a_check_command_that_is_not_found_is_refused_before_any_work(ws: Path) -> None:
+    a, model = code(ws, ["Done."], check="pytset -q", unsafe_shell=True)
+    with pytest.raises(ValueError, match="pytset is not found"):
+        a.run("q")
+    assert model.calls == []
+    # A script of the project is not refused: it can be what the agent is asked to write.
+    a, model = code(ws, ["Done."], check="./new.sh", check_rounds=0, unsafe_shell=True)
+    assert a.run("q").status == CHECK_FAILED and len(model.calls) == 1
+
+
 @sandboxed
 def test_code_mode_shell_cannot_leave_the_workspace(ws: Path) -> None:
     target = Path.home() / f".agent-harness-test-{os.getpid()}"   # the home folder is the real one inside both sandboxes
