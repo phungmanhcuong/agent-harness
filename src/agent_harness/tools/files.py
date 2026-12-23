@@ -15,7 +15,7 @@ from ..workspace import Denied
 from . import READ, WRITE, Context, Tool, ToolError, params
 
 MAX_LINES = 2000
-MAX_LINE_CHARS = 2000
+MAX_LINE_CHARS = 2000      # read shows and search looks at this much of a line: .*a.*b on a longer one can take minutes, and nothing can stop it
 MAX_FILE_BYTES = 5_000_000
 MAX_MATCHES = 200
 MAX_ENTRIES = 500
@@ -142,6 +142,7 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
         rx = re.compile(a["pattern"], re.IGNORECASE if a.get("ignore_case") else 0)
     except re.error as e:
         raise ToolError(f"bad regular expression: {e}") from e
+    most = MAX_LINE_CHARS if re.search(r"[*+?{]", a["pattern"]) else MAX_FILE_BYTES   # without a repeat no line takes long
     start = ctx.workspace.readable(a.get("path", "."))
     if not os.path.lexists(start):
         raise ToolError(f"no such file or folder: {ctx.workspace.show(start)}")
@@ -152,6 +153,7 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
     base = start if start.is_dir() else start.parent
     real: dict[Path, bool] = {}   # is this folder its own real path? Asked once for a folder, not for each file in it
     hits: list[str] = []
+    cut = ""   # said when a line was too long to be searched whole
     for f in files:
         if glob and not _glob_match(f.relative_to(base).as_posix() if _under(f, base) else f.name, glob):
             continue
@@ -170,11 +172,13 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
         if b"\x00" in data[:8192]:
             continue
         for n, line in enumerate(_lines(data.decode("utf-8", errors="replace")), 1):
-            if rx.search(line):
-                hits.append(f"{ctx.workspace.show(f)}:{n}: {line.strip()[:300]}")
+            if len(line) > most:
+                cut = cut or f"\n[only the first {most} characters of each line were searched; the first longer line is {ctx.workspace.show(f)}:{n}]"
+            if m := rx.search(line[:most]):
+                hits.append(f"{ctx.workspace.show(f)}:{n}: {line[max(0, m.start() - 200) if m.end() > 300 else 0:].strip()[:300]}")
                 if len(hits) > MAX_MATCHES:
-                    return "\n".join(hits[:MAX_MATCHES]) + f"\n[more than {MAX_MATCHES} matches; narrow the pattern, path or glob]"
-    return "\n".join(hits) if hits else "no matches"
+                    return "\n".join(hits[:MAX_MATCHES]) + f"\n[more than {MAX_MATCHES} matches; narrow the pattern, path or glob]" + cut
+    return ("\n".join(hits) if hits else "no matches") + cut
 
 
 def _under(path: Path, base: Path) -> bool:

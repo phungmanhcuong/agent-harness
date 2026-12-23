@@ -125,7 +125,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 |---|---|---|---|
 | `read` | all | Reads a text file with line numbers | 2,000 lines per call (then `offset`); 2,000 characters of a line, and a note says how many more there are; 5 MB per file |
 | `list` | all | Lists a folder, or the paths that match a glob such as `**/*.py` | 500 entries |
-| `search` | all | Searches file contents with a regular expression | 200 matches |
+| `search` | all | Searches file contents with a regular expression | 200 matches; the first 2,000 characters of a line |
 | `edit` | code, research | Replaces exact text in a file that was read in this run | The text must match exactly once (or `replace_all`) |
 | `write` | code, research | Creates a file, or replaces one that was read in this run | Only in the folders the mode may write |
 | `shell` | code | Runs a command in the sandbox | 120 s by default, 600 s at most; 30,000 characters of output |
