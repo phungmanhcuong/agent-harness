@@ -369,7 +369,7 @@ function handle(ev) {
     setTimeout(() => { if (openApproval === row) busy(["yes", "no", "always"], false); }, 800);
     $("approval").classList.remove("hidden"); text($("approval-shown"), row.shown);
     text($("approval-title"), {edit: "The agent wants to make this edit", write: "The agent wants to write this file", command: "The agent wants to run this command"}[row.kind] || "The agent wants to act");
-    text($("always"), row.kind === "command" ? "Yes, and don't ask again for this command" : "Yes to all edits in this run");
+    text($("always"), row.kind === "command" ? "Yes, and don't ask again for this command" : "Yes to all edits and new files in this run");
   }
   if (row.name === "approval" && openApproval && row.id === openApproval.id) { openApproval = null; $("approval").classList.add("hidden"); }
   if (row.name === "question") { openQuestion = row; busy(["send-answer"], false); $("question").classList.remove("hidden"); text($("question-text"), row.question); }

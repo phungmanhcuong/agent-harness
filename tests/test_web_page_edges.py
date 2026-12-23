@@ -219,3 +219,7 @@ def test_pause_and_stop_show_at_once_that_they_were_received(live: WebPage) -> N
 def test_enter_sends_the_answer_to_the_agents_question(live: WebPage) -> None:
     body = _get(live, "/")[2].decode()
     assert '$("answer").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) $("send-answer").click(); };' in body
+
+
+def test_the_button_for_all_edits_says_that_it_covers_new_files(live: WebPage) -> None:
+    assert '"Yes to all edits and new files in this run"' in _get(live, "/")[2].decode()   # as the terminal does
