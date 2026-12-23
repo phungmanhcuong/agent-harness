@@ -40,7 +40,8 @@ rarely fails (the learning test found this; see below).
 No lesson is written when:
 
 - the run ended `stuck`, at a limit, or was stopped: nothing was confirmed;
-- the fix changed a test file: a lesson could teach the agent to weaken tests;
+- the fix changed a test file, or a file that decides what the check does (the check script, `package.json`): a lesson could
+  teach the agent to weaken the check;
 - in code mode, the snapshots were off: then nobody knows whether the fix changed a test;
 - no file edited after the check failed is still changed (none was edited, or the edit was undone): the check may
   simply be flaky;

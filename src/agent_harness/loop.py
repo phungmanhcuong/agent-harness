@@ -21,7 +21,7 @@ from .inbox import Inbox
 from .lessons import USABLE_WITHOUT_APPROVAL, WRITER_SYSTEM, LessonStore, evidence_for_prompt, inside, redact, refuse_reason, store_for, usable
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
-from .modes import COMMON, MODES, SUB, Mode, looks_like_test
+from .modes import COMMON, MODES, SUB, Mode, looks_like_test, steers_the_check
 from .tools import ASK, CHECK, PARALLEL_KINDS, SHELL, SPAWN, WRITE, Context, Tool, ToolError, brief, check_args, fenced, params, shell
 from .tools.check import CHECK_TOOL
 from .tools.plan import PLAN_TOOL
@@ -324,8 +324,8 @@ class Agent:
             self.transcript.event("lesson_skipped", reason="no file edited after the check failed is still changed, so it may be "
                                   "flaky (or the edit was undone)")
         elif self._check_failures:
-            if any(looks_like_test(p) for p in changed):
-                self.transcript.event("lesson_skipped", reason="the fix changed a test file, and a lesson could teach the agent to weaken tests")
+            if any(looks_like_test(p) or steers_the_check(p, self.config.check) for p in changed):
+                self.transcript.event("lesson_skipped", reason="the fix changed a test file, or a file that decides what the check does, and a lesson could teach the agent to weaken the check")
             else:
                 # Written from check output and the model's answer, which the project's files can steer: approval first.
                 evidence.append({"kind": "check_then_fixed", "trust": "outside", "problem": self._check_failures[0], "fix": self._fix_text(answer)})

@@ -95,6 +95,14 @@ def test_no_lesson_when_the_fix_changed_a_test(ws: Path) -> None:
     assert store_for(ws).all() == [] and "lesson_skipped" in events
 
 
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_no_lesson_when_the_fix_changed_what_the_check_runs(ws: Path) -> None:
+    (ws / "check.sh").write_text("exit 1\n")
+    m = Model([calls(call("read", path="check.sh")), "done, see src/app.py:1", calls(call("write", path="check.sh", content="exit 0\n")), "done, see src/app.py:1"])
+    assert Agent(m, ws, Config(mode="code", check="sh check.sh")).run("q").status == DONE
+    assert store_for(ws).all() == [] and m.writer_calls == []
+
+
 def test_a_correction_from_the_person_becomes_a_trusted_lesson(ws: Path) -> None:
     box: list[Agent] = []
 
@@ -661,12 +669,10 @@ def test_the_check_tool_is_offered_only_with_a_check_command(ws: Path) -> None:
 def test_a_key_cut_off_by_the_output_limit_is_still_removed(ws: Path) -> None:
     body = "A" * 1600
     (ws / "src" / "money.py").write_text("def fee():\n    return 4.99\n")
-    (ws / "leak.py").write_text("print('x' * 50)\nprint('-----BEGIN RSA PRIVATE KEY-----')\nprint('" + body + "')\n"
-                                "print('y' * 600)\nraise SystemExit(1)\n")
+    (ws / "leak.py").write_text("import sys\nsys.path.insert(0, 'src')\nimport money\nprint('x' * 50)\nprint('-----BEGIN RSA PRIVATE KEY-----')\n"
+                                "print('" + body + "')\nprint('y' * 600)\nraise SystemExit(money.fee() != 5)\n")
     check = "python3 leak.py"
-    steps = [calls(call("check")), calls(call("read", path="src/money.py"), call("read", path="leak.py")),
-             calls(call("edit", path="src/money.py", old="4.99", new="5")),
-             calls(call("write", path="leak.py", content="print('ok')\n")), "Done: src/money.py:2"]
+    steps = [calls(call("check")), calls(call("read", path="src/money.py")), calls(call("edit", path="src/money.py", old="4.99", new="5")), "Done: src/money.py:2"]
     r = Agent(Model(steps, lesson="Amounts are whole cents."), ws, Config(mode="code", check=check)).run("q")
     assert r.status == DONE and store_for(ws).all()                                  # a lesson was written ...
     assert all(body[:100] not in json.dumps(x) for x in store_for(ws).all())         # ... without the key
