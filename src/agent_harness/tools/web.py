@@ -267,8 +267,8 @@ def decode(data: bytes, charset: str) -> str:
     return data.decode(name, errors="replace")
 
 
-def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
-    """GET with our own redirect loop, so every hop is checked. Returns (final url, content type, body)."""
+def get(url: str, allow_private: bool = False) -> tuple[str, str, str, bool]:
+    """GET with our own redirect loop, so every hop is checked. Returns (final url, content type, body, was the body cut at MAX_BYTES)."""
     deadline = time.monotonic() + TOTAL_TIMEOUT
 
     def left() -> float:
@@ -300,6 +300,7 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
                 with opener.open(req, timeout=min(TIMEOUT, left())) as r:
                     kind = r.headers.get_content_type()
                     charset = r.headers.get_content_charset() or "utf-8"
+                    size = r.headers.get("Content-Length", "")
                     chunks: list[bytes] = []
                     got = 0
                     while got <= MAX_BYTES:   # in pieces, so a server that sends a byte now and then cannot hold us
@@ -310,6 +311,9 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
                         chunks.append(piece)
                         got += len(piece)
                     data = b"".join(chunks)
+                    left()
+                    if got <= MAX_BYTES and size.isdecimal() and got < int(size):
+                        raise ToolError(f"the connection to {_short(url)} broke off after {got} of {size} bytes")
             except urllib.error.HTTPError as e:
                 if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
                     url = urllib.parse.urljoin(url, e.headers["Location"])
@@ -319,7 +323,7 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str]:
                 left()   # if the time is up, say that instead of the error the cut produced
                 raise ToolError(f"cannot fetch {_short(url)}: {_short(getattr(e, 'reason', e))}") from e
             left()
-            return url, kind, decode(data[:MAX_BYTES], charset)
+            return url, kind, decode(data[:MAX_BYTES], charset), len(data) > MAX_BYTES
         raise ToolError(f"more than {MAX_REDIRECTS} redirects")
     finally:
         timer.cancel()
@@ -361,7 +365,7 @@ def _frame(url: str, title: str, text: str, start: int) -> str:
 SAME = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u00a0": " "})
 
 
-def _around(url: str, title: str, text: str, find: str, start: int) -> str:
+def _around(url: str, title: str, text: str, find: str, start: int, note: str) -> str:
     """The parts of the page around each place where `find` occurs, from `start` on, so a long page needs one call."""
     needle = find.strip()
     if not needle:
@@ -378,7 +382,7 @@ def _around(url: str, title: str, text: str, find: str, start: int) -> str:
         else:
             spans.append([a, b])
     if not spans:
-        raise ToolError(f"'{_short(find, 80)}' does not occur in the text of {_short(url)} ({len(text)} characters{f', searched from {start}' if start else ''}). Try another word, or read the page with start.")
+        raise ToolError(f"'{_short(find, 80)}' does not occur in the text of {_short(url)} ({len(text)} characters{f', searched from {start}' if start else ''}). Try another word, or read the page with start.{note}")
     parts = [f"[characters {a}-{b}]\n{text[a:b]}" for a, b in spans]
     more = f"\n[{len(hits) - FIND_MATCHES} more matches not shown; call again with start={hits[FIND_MATCHES][0]} for them]" if len(hits) > FIND_MATCHES else ""
     return fence(url, title, f"Parts of the page around '{find}' (the page has {len(text)} characters):\n", "\n[...]\n".join(parts)[:MAX_CHARS], more)
@@ -386,7 +390,7 @@ def _around(url: str, title: str, text: str, find: str, start: int) -> str:
 
 def _fetch(ctx: Context, a: dict[str, Any]) -> str:
     private = bool(ctx.options.get("allow_private_urls"))
-    final, kind, body = get(a["url"], private)
+    final, kind, body, cut = get(a["url"], private)
     if kind == "text/html" or (kind not in ("text/plain", "application/json") and "<html" in body[:2000].lower()):
         title, text = page_text(body)
     elif kind.startswith("text/") or kind in ("application/json", "application/xml"):
@@ -394,7 +398,8 @@ def _fetch(ctx: Context, a: dict[str, Any]) -> str:
     else:
         raise ToolError(f"{_short(final)} is {_short(kind, 60)}, not text; it cannot be read by this tool")
     start = max(0, int(a.get("start", 0)))
-    out = _around(final, title, text, a["find"], start) if "find" in a else _frame(final, title, text, start)
+    note = f"\n[only the first {MAX_BYTES // 1_000_000} MB of this page were read; what comes after them is not known]" if cut else ""
+    out = (_around(final, title, text, a["find"], start, note) if "find" in a else _frame(final, title, text, start)) + note
     # Both spellings count as fetched: the one asked for and the one the redirects ended at.
     for u in {norm_url(a["url"]), norm_url(final)}:
         ctx.fetched.add(u)
@@ -431,7 +436,7 @@ class _Results(HTMLParser):
 
 def _search(ctx: Context, a: dict[str, Any]) -> str:
     template = str(ctx.options.get("search_url") or SEARCH_URL)
-    _, _, body = get(template.format(q=urllib.parse.quote_plus(a["query"])), bool(ctx.options.get("allow_private_urls")))
+    _, _, body, _ = get(template.format(q=urllib.parse.quote_plus(a["query"])), bool(ctx.options.get("allow_private_urls")))
     parser = _Results()
     parser.feed(body)
     rows: list[str] = []

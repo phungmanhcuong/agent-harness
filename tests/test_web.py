@@ -167,6 +167,17 @@ def test_find_shows_eight_matches_and_leads_to_the_rest(ro: Context, site: str) 
     assert [i for i in range(10) if f"number-{i} here" in out] == [8, 9] and "not shown" not in out
 
 
+def test_a_page_that_was_cut_or_broke_off_is_not_taken_for_the_whole(ro: Context, site: str) -> None:
+    conftest.PAGES["/large"] = (200, "text/plain", "word " * 420_000 + "the end", {})
+    conftest.PAGES["/broken"] = (200, "text/plain", "the first half", {"Content-Length": "5000"})
+    ro.options["allow_private_urls"] = True
+    assert "only the first 2 MB of this page were read" in FETCH_TOOL.run(ro, {"url": site + "/large"})
+    with pytest.raises(ToolError, match="only the first 2 MB of this page were read"):
+        FETCH_TOOL.run(ro, {"url": site + "/large", "find": "the end"})
+    with pytest.raises(ToolError, match="broke off after 14 of 5000 bytes"):
+        FETCH_TOOL.run(ro, {"url": site + "/broken"})
+
+
 def test_search_lists_results(ro: Context, site: str) -> None:
     body = (
         "<table><tr><td><a rel=\"nofollow\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fe.org%2Fpaper&amp;rut=1\" class='result-link'>The <b>Paper</b></a></td></tr>"

@@ -212,10 +212,11 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 
 `web_fetch` takes only `http` and `https` URLs without a user name, refuses every address that is not public
 (loopback, private ranges, link-local, carrier-grade NAT), follows redirects itself so that every hop gets the
-same check, ignores proxy settings, gives one page at most 60 seconds and 2 MB, and connects to exactly the
-address it checked. Connecting to the checked address closes DNS rebinding: a name that answers with a public
-address for the check and a local one for the fetch. The TLS certificate is still checked against the host
-name. An IPv6 address that only wraps an IPv4 one (mapped, 6to4, Teredo, NAT64) is judged by the address inside.
+same check, ignores proxy settings, gives one page at most 60 seconds and 2 MB (of a larger page the beginning is
+read, and the result says so), and connects to exactly the address it checked. Connecting to the checked address
+closes DNS rebinding: a name that answers with a public address for the check and a local one for the fetch. The
+TLS certificate is still checked against the host name. An IPv6 address that only wraps an IPv4 one (mapped, 6to4,
+Teredo, NAT64) is judged by the address inside.
 
 Text from outside (a page with its title, search results, the output of the check command) is returned between two marker
 lines that carry a code made from the text with a secret key, so the text cannot contain a line that looks like its own end. The text of every fetched page is kept in the run folder.
