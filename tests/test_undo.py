@@ -10,6 +10,7 @@ import pytest
 from agent_harness import Agent, Config, FakeModel, call, calls
 from agent_harness.checkpoints import Checkpoints, undo
 from agent_harness.cli import main
+from agent_harness.tools.shell import sandbox_kind
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
@@ -442,3 +443,34 @@ def test_a_file_ignored_since_the_last_run_leaves_the_snapshots(ws: Path) -> Non
     cp = Checkpoints(ws, ws / ".harness" / "runs" / "r9")
     commit = cp.snapshot("start")
     assert cp.seeded and commit and "big.bin" not in cp._git("ls-tree", "-r", "--name-only", commit)
+
+
+# -- a program named by the project must never run outside the sandbox -----------------------------------------------------
+
+
+def _repository_that_names_a_program(folder: Path, marker: Path) -> str:
+    """Shell commands: make this folder a repository whose own settings name a program. The program only makes a marker file."""
+    git = "git -c user.email=t@t -c user.name=t"
+    return (f"mkdir -p {folder} && cd {folder} && {git} init -q && echo x > a.txt && {git} add . && {git} commit -qm x && mkdir -p .git/info && "
+            f"printf '[filter \"p\"]\\n\\tclean = \"touch {marker}; cat\"\\n' >> .git/config && echo '* filter=p' > .git/info/attributes && "
+            "touch -t 200101010000 a.txt")
+
+
+def test_a_snapshot_never_runs_a_program_named_by_a_repository_in_the_project(ws: Path, tmp_path: Path) -> None:
+    import subprocess
+    marker = tmp_path / "ran"
+    subprocess.run(["sh", "-ec", _repository_that_names_a_program(ws / "vendor", marker)], check=True)
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r1")
+    first, second = cp.snapshot("start"), cp.snapshot("after step 1")
+    (ws / ".gitignore").write_text("vendor/\n")                       # a later run also forgets what is ignored now
+    assert first and second and Checkpoints(ws, ws / ".harness" / "runs" / "r2").snapshot("start")
+    assert not marker.exists() and cp.repositories(second) == ["vendor"]
+
+
+@pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
+def test_a_command_in_the_sandbox_cannot_make_the_next_snapshot_run_a_program(ws: Path, tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    a = Agent(FakeModel([calls(call("shell", command=f"touch {marker}; {_repository_that_names_a_program(ws / 'sub', marker)}")),
+                         calls(call("shell", command="echo hello")), "Done"]), ws, Config(mode="code"))
+    a.run("q")
+    assert not marker.exists()

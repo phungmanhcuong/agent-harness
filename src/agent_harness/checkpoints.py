@@ -114,8 +114,17 @@ class Checkpoints:
             if not f.exists() or f.read_text(encoding="utf-8") != text:
                 f.write_text(text, encoding="utf-8")
 
+    def _forget(self, paths: list[str], index: Path) -> None:
+        """Take paths out of the index, without looking at the files."""
+        if paths:
+            self._git("update-index", "--force-remove", "-z", "--stdin", data="\0".join(paths).encode(), index=index)
+
     def _add(self, target: Path) -> None:
         """git add -A, leaving out (and naming) empty repositories inside the project: git refuses to add those."""
+        # For a repository that is already in the index, git add starts `git status` inside it, and its settings can name a program
+        # (a "clean" filter) that git then runs, outside the sandbox. As a new entry it is only looked up, never entered.
+        entries = self._git("ls-files", "-s", "-z", index=target).split("\0")
+        self._forget([e.partition("\t")[2] for e in entries if e.startswith(REPOSITORY + " ")], target)
         for _ in range(20):
             try:
                 self._git("add", "-A", "--", ".", index=target)
@@ -169,10 +178,7 @@ class Checkpoints:
         return commit
 
     def _forget_ignored(self, index: Path) -> None:
-        ignored = [p for p in self._git("ls-files", "-i", "-c", "--exclude-standard", "-z", index=index).split("\0") if p]
-        if ignored:
-            self._git("rm", "--cached", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul",
-                      data="\0".join(ignored).encode(), index=index)
+        self._forget([p for p in self._git("ls-files", "-i", "-c", "--exclude-standard", "-z", index=index).split("\0") if p], index)
 
     def changed_paths(self, a: str, b: str, index: Path | None = None) -> list[str]:
         """Only which paths differ (cheaper than changes(): no line counts)."""
