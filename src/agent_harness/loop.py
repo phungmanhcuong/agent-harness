@@ -11,6 +11,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -79,12 +80,19 @@ class Result:
 
 
 def new_run_dir(root: Path, mode: str) -> Path:
-    base = root / ".harness" / "runs"
+    """A new folder for a run's record. The record holds what the agent read and what commands printed, so nobody else may read
+    it, and git leaves the whole .harness folder alone (as pytest, mypy and ruff do it with their folders)."""
+    top = root / ".harness"
+    top.mkdir(mode=0o700, exist_ok=True)
+    if not top.is_symlink() and set(os.listdir(top)) <= {"runs"}:   # only in a folder of our own: .harness can hold the project's files, or a planted link
+        with suppress(OSError):
+            (top / ".gitignore").write_text("*\n", encoding="utf-8")
+    base = top / "runs"
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for n in range(1000):
         d = base / f"{stamp}-{mode}{f'-{n}' if n else ''}"
         try:
-            d.mkdir(parents=True)
+            d.mkdir(mode=0o700, parents=True)
             return d
         except FileExistsError:
             continue

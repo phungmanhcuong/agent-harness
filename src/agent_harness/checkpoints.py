@@ -113,6 +113,7 @@ class Checkpoints:
         if not (self.git_dir / "HEAD").exists():
             self.git_dir.parent.mkdir(parents=True, exist_ok=True)
             self._git("init", "--quiet")
+        self.git_dir.parent.chmod(0o700)   # copies of the project's files, also of private ones
         info = self.git_dir / "info"
         info.mkdir(parents=True, exist_ok=True)
         for name, text in (("exclude", "\n".join(EXCLUDE) + "\n"), ("attributes", ATTRIBUTES)):

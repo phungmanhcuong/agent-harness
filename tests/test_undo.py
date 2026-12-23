@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from agent_harness import Agent, Config, FakeModel, call, calls
-from agent_harness.checkpoints import Checkpoints, undo
+from agent_harness.checkpoints import Checkpoints, store_dir, undo
 from agent_harness.cli import main
 from agent_harness.tools.shell import sandbox_kind
 from agent_harness.ui.terminal import TerminalView
@@ -42,6 +42,14 @@ def test_the_harness_folder_and_ignored_files_are_not_in_snapshots(ws: Path) -> 
     (ws / ".harness" / "note.txt").write_text("x")
     end = cp.snapshot("end")
     assert start and end and cp.changes(start, end) == []
+
+
+def test_only_the_owner_can_open_the_snapshot_store(ws: Path) -> None:
+    # It holds copies of the project's files, also of a file that only its owner may read.
+    cp = Checkpoints(ws, ws / ".harness" / "runs" / "r1")
+    assert cp.snapshot("start") and store_dir(ws).stat().st_mode & 0o777 == 0o700
+    store_dir(ws).chmod(0o755)   # as an earlier version left it
+    assert cp.snapshot("after step 1") and store_dir(ws).stat().st_mode & 0o777 == 0o700
 
 
 def run_code(ws: Path, steps: list) -> Agent:

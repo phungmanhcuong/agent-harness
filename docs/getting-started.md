@@ -99,12 +99,8 @@ Each run gets a folder in `<dir>/.harness/runs/`. `transcript.jsonl` has one lin
 call and result, in order. Large tool results are in `outputs/`, fetched pages in `pages/`, and each sub-agent has
 its own `sub-N.jsonl`.
 
-Add these two lines to the `.gitignore` of any project you use the harness on:
-
-```text
-.harness/
-reports/
-```
+Only you can read the run folders, and git ignores `.harness/` by itself. Research reports are in `reports/`; add
+`reports/` to the project's `.gitignore` if you do not want them in it.
 
 ## 9. Continue a stopped run
 
