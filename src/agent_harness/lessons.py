@@ -53,7 +53,10 @@ _SECRETS = [
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}"),
     re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}|\bsk-(?:or-|proj-)?[A-Za-z0-9_-]{30,}"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\b(?:xox[abprs]|xapp)-[A-Za-z0-9-]{10,}"),
+    # GitLab, npm, Hugging Face, PyPI, Stripe; Google, SendGrid
+    re.compile(r"\bglpat-[A-Za-z0-9_.-]{20,}|\b(?:npm|hf)_[A-Za-z0-9]{30,}|\bpypi-[A-Za-z0-9_-]{50,}|\b[sr]k_live_[A-Za-z0-9]{20,}"),
+    re.compile(r"\bAIza[A-Za-z0-9_-]{30,}|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     re.compile(r"(?i)(?<=\bbearer )[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)(?<=\bbasic )[A-Za-z0-9+/=]{8,}"),                                # Authorization: Basic ...
