@@ -13,7 +13,7 @@ from .lessons import redact
 from .tools import Context, Tool, fenced
 from .tools.files import EDIT_TOOL, LIST_TOOL, READ_TOOL, SEARCH_TOOL, WRITE_TOOL
 from .tools.shell import CHECK_TIMEOUT, SHELL_TOOL, run_command
-from .tools.web import FETCH_TOOL, norm_url
+from .tools.web import FETCH_TOOL, SAME, norm_url
 from .tools.web import SEARCH_TOOL as WEB_SEARCH_TOOL
 from .workspace import Denied
 
@@ -248,9 +248,7 @@ def count_lines(path: Path) -> int:
 
 
 _LINK_MARK = re.compile(r" ?<https?://[^<>\s]*>")   # with the space that page_text puts before it
-_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
-                       "\u2026": "...", "\u00a0": " ", "|": " ",
-                       "\u00ad": "", "\u200b": "", "\u200c": "", "\u200d": "", "\u2060": "", "\ufeff": ""})   # these show as nothing
+_FOLD = SAME | str.maketrans({"\u2026": "...", "|": " ", "\u00ad": "", "\u200b": "", "\u200c": "", "\u200d": "", "\u2060": "", "\ufeff": ""})   # the last six show as nothing
 
 
 def fold(text: str) -> str:

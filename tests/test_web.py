@@ -144,6 +144,17 @@ def test_find_returns_the_parts_around_a_phrase(ro: Context, site: str) -> None:
     assert ro.pages[norm_url(site + "/rfc")] == page  # the whole page is kept for the quote check
 
 
+@pytest.mark.parametrize("html, phrase", [
+    ("<p>The status\n   code is reserved.</p>", "status code"),   # a line break in the source is a space to a reader
+    ("<p>It doesn’t need a login.</p>", "doesn't need"),
+    ('<p>See the <a href="https://e.org/x">style guide</a> for names.</p>', "style guide for names"),
+])
+def test_find_sees_a_phrase_as_a_reader_sees_it(ro: Context, site: str, html: str, phrase: str) -> None:
+    conftest.PAGES["/a"] = (200, "text/html; charset=utf-8", html, {})
+    ro.options["allow_private_urls"] = True
+    assert FETCH_TOOL.run(ro, {"url": site + "/a", "find": phrase}).startswith(f"Parts of the page around '{phrase}'")
+
+
 def test_search_lists_results(ro: Context, site: str) -> None:
     body = (
         "<table><tr><td><a rel=\"nofollow\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fe.org%2Fpaper&amp;rut=1\" class='result-link'>The <b>Paper</b></a></td></tr>"

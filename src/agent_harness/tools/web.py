@@ -357,16 +357,22 @@ def _frame(url: str, title: str, text: str, start: int) -> str:
     return fence(url, title, "", part, more)
 
 
+# Signs that look the same to a reader. One character for one, so positions in the text stay right.
+SAME = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u00a0": " "})
+
+
 def _around(url: str, title: str, text: str, find: str) -> str:
     """The parts of the page around each place where `find` occurs, so a long page needs one call."""
     needle = find.strip()
     if not needle:
         raise ToolError("find is empty")
+    # Between two words of the phrase there can be any space, a line break, or the mark of a link that ends there.
+    phrase = r"(?: <https?://[^<>\s]*>)?\s+".join(re.escape(word) for word in needle.translate(SAME).split())
     # Positions come from a search in the text itself: a lower-cased copy can differ in length.
-    hits = [m.start() for m in re.finditer(re.escape(needle), text, re.IGNORECASE)]
+    hits = [m.span() for m in re.finditer(phrase, text.translate(SAME), re.IGNORECASE)]
     spans: list[list[int]] = []
-    for at in hits[:FIND_MATCHES]:
-        a, b = max(0, at - FIND_AROUND), min(len(text), at + len(needle) + FIND_AROUND)
+    for at, end in hits[:FIND_MATCHES]:
+        a, b = max(0, at - FIND_AROUND), min(len(text), end + FIND_AROUND)
         if spans and a <= spans[-1][1]:
             spans[-1][1] = b
         else:
