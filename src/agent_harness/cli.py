@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
 import sys
 import time
@@ -164,7 +165,7 @@ def report(result: Result, config: Config) -> None:
                     "repository)")
                 paths += by_tools
             if result.changes:
-                say(f"  Undo all changes of this run: harness undo {result.run_dir}")
+                say(f"  Undo all changes of this run: harness undo {shlex.quote(str(result.run_dir))}")
         else:
             say(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not "
                 "tracked (no snapshots: git is missing or the project is too large); look at the diff.")
@@ -203,7 +204,7 @@ def talking(agent: Agent, view: TerminalView, someone_there: bool, can_continue:
         try:
             interrupt(agent, presses, view.note)
         except KeyboardInterrupt:   # the third press. A normal exit would wait for the model calls of sub-agents
-            view.note(f"⏹  Quit. The run can go on later: harness resume {agent.run_dir}")
+            view.note(f"⏹  Quit. The run can go on later: harness resume {shlex.quote(str(agent.run_dir))}{same}")
             os._exit(130)
 
     try:
@@ -338,7 +339,7 @@ def _main(argv: list[str] | None) -> int:
         except BrokenPipeError:
             no_reader()
         return 0
-    same = ("" if a.model == "claude" else f" --model {a.model}") + (" --allow-api-key" if a.allow_api_key else "")   # the record keeps neither
+    same = ("" if a.model == "claude" else f" --model {shlex.quote(a.model)}") + (" --allow-api-key" if a.allow_api_key else "")   # the record keeps neither
     level = "quiet" if a.quiet else "verbose" if a.verbose else "normal"
     # The steps go to standard error, so standard output holds only the answer (for scripts and pipes).
     view = TerminalView(sys.stderr, level=level, show_end=False)
@@ -402,9 +403,8 @@ def _main(argv: list[str] | None) -> int:
         return 2
     report(result, agent.config)   # the agent's own settings: it has filled in the report folder
     if not result.ok:
-        same = "" if a.model == "claude" else f" --model {a.model}"   # the record does not keep it
         limit = f" --max-tokens N   (more than the {result.usage.tokens:,} used so far)" if result.status == TOKEN_LIMIT else ""
-        print(f"  To go on: harness resume {result.run_dir}{same}{limit}", file=sys.stderr)
+        print(f"  To go on: harness resume {shlex.quote(str(result.run_dir))}{same}{limit}", file=sys.stderr)
     return 0 if result.ok else 1
 
 

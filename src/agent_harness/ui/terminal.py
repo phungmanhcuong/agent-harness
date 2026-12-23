@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import threading
 import time
 from collections.abc import Callable
@@ -203,7 +204,7 @@ class TerminalView:
             items = " · ".join(f"{i} ({short(str(t), 70)})" for i, t in zip(row.get("ids") or [], row.get("texts") or [], strict=False))
             self._say(label, f"📚 Using lessons from earlier runs: {items}", "cyan")
         elif name == "lesson_learned":
-            where = f" --dir {row['dir']}" if row.get("dir") else ""
+            where = f" --dir {shlex.quote(str(row['dir']))}" if row.get("dir") else ""
             need = f" It needs your approval before it is used: harness lessons approve {row.get('id')}{where}" if row.get("trust") == "outside" else ""
             self._say(label, f"📚 Learned lesson {row.get('id')}: {short(str(row.get('text', '')), 200)}{need}", "cyan")
         elif name == "lesson_skipped":

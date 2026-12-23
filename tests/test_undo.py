@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+import json
+import shlex
 import shutil
 from pathlib import Path
 
@@ -11,6 +14,7 @@ from agent_harness import Agent, Config, FakeModel, call, calls
 from agent_harness.checkpoints import Checkpoints, undo
 from agent_harness.cli import main
 from agent_harness.tools.shell import sandbox_kind
+from agent_harness.ui.terminal import TerminalView
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
@@ -507,3 +511,17 @@ def test_a_program_that_a_command_wrote_into_the_project_is_never_started(ws: Pa
     assert not marker.exists() and r.changes is not None                  # git is found outside the project
     if program != "git" and os.access(bin_dir / program, os.X_OK):        # (not on a disk that allows no programs, as some have for /tmp)
         assert "inside the project" in a.messages[4].text                 # a sandbox program there switches the shell off
+
+
+def test_the_printed_commands_work_for_a_folder_with_a_space(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root, script = tmp_path / "my shop", tmp_path / "my script.json"
+    root.mkdir()
+    script.write_text(json.dumps([{"tool_calls": [{"name": "write", "args": {"path": "a.txt", "content": "x"}}]}]))
+    assert main(["code", "q", "--dir", str(root), "--max-turns", "1", "--model", f"fake:{script}"]) == 1
+    script.write_text('["Done."]')
+    for before, there in (("To go on: harness ", True), ("Undo all changes of this run: harness ", False)):
+        line = next(x for x in capsys.readouterr().err.splitlines() if before in x)
+        assert main(shlex.split(line.split(before)[1])) == 0 and (root / "a.txt").exists() is there   # as a shell reads the copied line
+    out = io.StringIO()
+    TerminalView(out)("", {"type": "event", "name": "lesson_learned", "id": "L3", "text": "T", "trust": "outside", "dir": str(root)})
+    assert shlex.split(out.getvalue())[-2:] == ["--dir", str(root)]
