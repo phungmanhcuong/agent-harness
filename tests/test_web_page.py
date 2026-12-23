@@ -184,6 +184,17 @@ def test_terminal_only_hints_are_not_sent_to_the_page(ws: Path) -> None:
     assert not any("Type your answer" in t for t, _ in ev["lines"])
 
 
+def test_a_pause_on_the_page_does_not_name_the_keys_of_the_terminal() -> None:
+    import io
+
+    from agent_harness.ui.terminal import TerminalView
+    from agent_harness.ui.web import event_for
+    lines: list[tuple[str, str]] = []
+    view = TerminalView(io.StringIO(), color=False)
+    view.sink = lambda text, style: lines.append((text, style))
+    assert [t for t, _ in event_for("", {"type": "event", "name": "paused"}, view, lines)["lines"]] == ["⏸  Paused."]
+
+
 def test_the_page_keeps_still_and_confirms_what_was_sent(page: tuple[WebPage, Agent]) -> None:
     web, _ = page
     body = request(web, "GET", "/")[2].decode()

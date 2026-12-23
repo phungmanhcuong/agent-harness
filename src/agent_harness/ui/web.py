@@ -50,7 +50,7 @@ def event_for(label: str, row: dict[str, Any], view: TerminalView, lines: list[t
     lines.clear()
     view(label, row)
     # The page has buttons and boxes for these; the terminal's typing hints would only confuse.
-    shown = [(t, s) for t, s in lines if not t.strip().startswith(("y yes", "(Type your answer"))]
+    shown = [(t.split(" Press Enter")[0] if t.startswith("⏸  Paused.") else t, s) for t, s in lines if not t.strip().startswith(("y yes", "(Type your answer"))]
     state = {k: row[k] for k in STATE_FIELDS if k in row}
     state["label"] = label
     return {"lines": [[visible(text), style] for text, style in shown], "row": _clean(state)}
