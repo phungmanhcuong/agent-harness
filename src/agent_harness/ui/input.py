@@ -48,7 +48,7 @@ def choices(kind: str) -> str:
     return f"   y yes · n no (or: n <your reason>) · {extra}"
 
 
-MAX_LINE = 1023 if sys.platform == "darwin" else 4095   # bytes: a terminal passes on no more of one line, and drops the rest without a word
+MAX_LINE = 4095   # bytes: Linux passes on no more of one line, and drops the rest without a word (macOS takes no more keys after 1,024, Enter included: such a line stays unsent)
 GUARD = 0.8   # seconds after a question appears during which a typed line is not taken as its answer
 
 

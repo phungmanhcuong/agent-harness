@@ -245,4 +245,9 @@ def test_a_line_that_the_terminal_cut_is_said(tmp_path: Path) -> None:
     for _ in range(10):
         s.type("A" * 500)
     s.type("\n")
-    assert s.finish() == 0 and "bytes of your line arrived" in s.out
+    code = s.finish()
+    assert code == 0, s.out
+    if sys.platform == "darwin":   # it takes 1,024 characters and then no key, Enter included: nothing was sent, so nothing was cut
+        assert "A" * 1024 in s.out and "A" * 1025 not in s.out and "Sent." not in s.out
+    else:
+        assert "bytes of your line arrived" in s.out
