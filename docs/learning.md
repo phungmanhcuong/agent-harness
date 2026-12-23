@@ -89,7 +89,7 @@ harness lessons approve L3 --dir PROJECT
 ```
 
 The end of a run says when a new lesson waits for you: `📚 Learned lesson L3: ... It needs your approval before it
-is used: harness lessons approve L3`.
+is used: harness lessons approve L3 --dir PROJECT`.
 
 ## How lessons are used
 

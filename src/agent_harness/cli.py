@@ -77,8 +77,8 @@ def _common(p: argparse.ArgumentParser, resume: bool = False) -> None:
     p.add_argument("--max-turns", type=int, default=None,
                    help="model calls before the run stops" + (f", counted from this resume{kept}" if resume else " (default 50)"))
     shown = p.add_mutually_exclusive_group()
-    shown.add_argument("--quiet", action="store_true", help="do not show the steps while the agent works; only the result")
-    shown.add_argument("--verbose", action="store_true", help="show the steps and the full result of every tool call")
+    shown.add_argument("--quiet", action="store_true", help="do not show the steps while the agent works; only the result and what needs you")
+    shown.add_argument("--verbose", action="store_true", help="show the steps and the result of every tool call (its first 2,000 characters)")
     p.add_argument("--max-tokens", type=int, default=None, help="token limit for the whole run, sub-agents and earlier parts of a resumed run included" + (kept if resume else " (default 3,000,000)"))
 
 
@@ -105,7 +105,7 @@ def parser() -> argparse.ArgumentParser:
             m.add_argument("--check", default="", type=str.strip, help="a command that must exit with 0 before the run counts as done, e.g. 'pytest -q'")
             m.add_argument("--net", action="store_true", help="allow the shell to use the network")
             m.add_argument("--unsafe-shell", action="store_true", help="run shell commands without a sandbox")
-            m.add_argument("--yes", action="store_true", help="do not ask before edits and commands (the default when not run from a terminal)")
+            m.add_argument("--yes", action="store_true", help="do not ask before edits, new files and commands (the default without a terminal and without --web)")
     r = sub.add_parser("resume", help="continue an interrupted run")
     r.add_argument("run_dir")
     _common(r, resume=True)
@@ -121,10 +121,12 @@ def parser() -> argparse.ArgumentParser:
     wb.add_argument("run_dir")
     u = sub.add_parser("undo", help="put back every file a code run changed, as it was before the run")
     u.add_argument("run_dir")
-    u.add_argument("--force", action="store_true", help="also put back files that were changed after the run (those later changes are lost)")
+    u.add_argument("--force", action="store_true",
+                   help="undo although someone else changed the run's files too (those changes are lost), the run was cut off during a step, "
+                        "its snapshots stopped, or something that is not the run's would be deleted")
     w = sub.add_parser("watch", help="follow a run from another terminal, from its start until it ends")
     w.add_argument("run_dir")
-    w.add_argument("--verbose", action="store_true", help="also show the full result of every tool call")
+    w.add_argument("--verbose", action="store_true", help="also show the result of every tool call (its first 2,000 characters)")
     return p
 
 

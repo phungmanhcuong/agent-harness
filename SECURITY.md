@@ -15,7 +15,8 @@ question you do not trust.
   cannot read your project's files unless you pass `--read-workspace`.
 - **Resume only run folders you trust.** A run's record decides which check command is run and whether the sandbox
   is on.
-- **Nothing asks for your approval during a run.** The rules are fixed per mode.
+- **Approvals help only when you are there.** At a terminal, or with `--web`, `code` mode asks before each edit, new
+  file and command. In a script, in CI or with `--yes` it asks nothing: then the rules of the mode are the only limit.
 
 The full list of known gaps is in [docs/design.md](docs/design.md#known-limits-of-these-rules).
 

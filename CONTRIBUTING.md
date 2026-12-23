@@ -34,9 +34,9 @@ they are skipped on a system without one.
 
 `tests/test_docs.py` checks the documents:
 
-- every link and image works;
+- every link and image inside the repository works;
 - a file shown in a page (marked `<!-- file: path -->`) equals the real file;
 - the README's 30-second example really prints what the README shows;
-- every command-line option and every setting appears in [docs/reference.md](docs/reference.md).
+- every command-line option, setting and tool appears in [docs/reference.md](docs/reference.md).
 
-So when you add an option, add it to the reference too, or the tests fail.
+So when you add one, add it to the reference too, or the tests fail.

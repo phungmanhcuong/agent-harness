@@ -2,6 +2,8 @@
 
 This page says what the harness does, why, and which surveyed harness each choice follows or departs from.
 The survey is in [survey.md](survey.md). For the options themselves, see the [reference](reference.md).
+The live view, messages, approvals, undo and the web page are in [working with the agent](ux.md), lessons in
+[learning](learning.md).
 
 **Contents:** [What a harness is](#what-a-harness-is) · [How much does the harness matter?](#how-much-does-the-harness-matter) ·
 [The loop](#the-loop) · [The model](#the-model) · [Tools](#tools) · [What the agent may do](#what-the-agent-may-do) ·
@@ -16,7 +18,7 @@ A model can only produce text. A harness is the program around it that turns tex
 which tools exist, runs the tool calls the model asks for, feeds the results back, keeps the conversation inside
 the model's window, decides what the model is allowed to do, and decides when the work is finished.
 
-This harness is small on purpose (about 1,900 statements) and has no dependency besides the model client. It has
+This harness is small on purpose (about 6,200 lines) and has no dependency besides the model client. It has
 three modes, because the three uses need different rules:
 
 | Mode | The task | May change | Done when |
@@ -72,8 +74,8 @@ task ──► ask the model ──► tool calls? ──yes──► run them �
   Every surveyed harness stops when the model stops. Here the final answer goes through the mode's end check,
   and a failed check goes back to the model as a message with the findings, up to 3 times (`check_rounds`). After
   that the run ends with the status `check_failed`, never `done`.
-- **Other ways a run ends:** the turn limit (50), the token limit for the whole run including sub-agents
-  (3,000,000), a model call that fails 3 times (with 2 and 8 seconds between the tries, in
+- **Other ways a run ends:** a stop by the person, the turn limit (50), the token limit for the whole run including
+  sub-agents (3,000,000), a model call that fails 3 times (with 2 and 8 seconds between the tries, in
   which a stop or a pause counts; a request that the API refuses is not repeated), and the same tool call returning the same result 5 times in
   one run, with or without other calls between (`stuck`; from the third time the model is told). After a call that changed
   a file in a way not tried before the count starts again, so a linter that passes after each of five edits is no loop; an
@@ -127,6 +129,9 @@ The model is one small interface: `complete(system, messages, tools) -> Reply(te
 | `web_search` | web | `research` mode only; 10 results with their snippets |
 | `web_fetch` | web | `research` mode only; page as text, 16,000 characters per call, or with `find` only the parts around a phrase |
 | `spawn` | spawn | a sub-agent |
+| `plan` | plan | a short checklist that the person sees; 20 items |
+| `ask` | ask | one question to the person; only when someone is there |
+| `check` | check | `code` mode with `--check` only: runs that command, 600 s at most |
 
 - **Edit is exact text replacement**, as in 6 surveyed harnesses. A patch format (codex) needs a parser and a
   model trained on it. There is no looser matching (gemini-cli, opencode, pi, aider have it): an edit that almost
@@ -192,7 +197,15 @@ Rules are enforced in code at three levels. None of them depends on the model ob
 - A command that starts a background process in a session of its own can leave that process running after
   the command ends or times out. On Linux it dies with the sandbox; on macOS it stays, still inside the
   sandbox's rules. The tool itself returns in either case.
-- There is no approval step. The rules are fixed per mode; nothing asks the user during a run.
+- Approvals are asked only in `code` mode, and only when a person is there (a terminal, or `--web`). In a script, in CI
+  or with `--yes` nobody is asked. The command given with `--check` runs without a question, also in the `check` tool.
+- Undo cannot tell who changed a file while a command of the run was working: such a change counts as the run's, is
+  listed as its work, and is taken back with it.
+- Undo can delete a file that git ignores when you made it while the run was going and the run then changed `.gitignore`.
+- A regular expression with nested repeats, such as `(\w+\s*)+;`, can keep `search` busy for very long, although it
+  looks at only 2,000 characters of a line. Nothing in the harness stops it.
+- The research check compares only quotes on `>` lines with their page, not words in quotation marks elsewhere. It sees
+  only sources written as `http://` or `https://` addresses: `arXiv:...`, `doi:...` and `www....` are not noticed.
 - On macOS the keychain is closed for commands. Tools that check TLS certificates through the system's own
   security service (some Rust and Swift programs) therefore fail their HTTPS calls, also with `--net`.
 - The macOS profile starts from "allow" and forbids what is listed above. A profile that starts from "deny" and
@@ -221,7 +234,7 @@ Teredo, NAT64) is judged by the address inside.
 Text from outside (a page with its title, search results, the output of the check command) is returned between two marker
 lines that carry a code made from the text with a secret key, so the text cannot contain a line that looks like its own end. The text of every fetched page is kept in the run folder.
 In that text the cells of a table row have a bar (`|`) between them, a raised number is written `10^6`, and a
-formula comes once, as TeX.
+formula comes once, as TeX if the page has it.
 
 `web_search` reads a public HTML results page (DuckDuckGo's "lite" page), because that needs no key. It is the
 weakest part: the page can change, and when it answers with a human check the tool says so and does not try to
@@ -243,15 +256,15 @@ results page, and the `find` argument of `web_fetch`, which returns the parts of
   Trap", https://arxiv.org/abs/2508.21433).
 - **Only if that is not enough, the older part is replaced by a summary** written by the model. Kept word for
   word: the task, the newest later user messages up to 10% of the window (they are instructions, and a summary
-  could soften them) and the newest part, about a quarter of the window. Findings of the harness's own end
-  check are not kept word for word: once dealt with they are history. The cut never falls between a tool call
+  could soften them; of one that is too long, its two ends) and the newest part, about a quarter of the window.
+  Findings of the harness's own end check are not kept word for word: once dealt with they are history. The cut never falls between a tool call
   and its results. The surveyed thresholds run from 50% (gemini-cli) to 90% (codex, cline); 80% is goose's.
 - **After either step, files must be read again before they are changed**, because what the model knew of them
   may be gone.
 - **No retry storm.** When a compaction cannot get under the limit (a task text larger than the window, say),
   the next one waits until the conversation has grown by a quarter, but never past 95% of the window unless
   the last attempt itself ended there.
-- **The summary request has a size limit too** (60% of the window): the task and the newest of the old
+- **The summary request has a size limit too** (60% of the window): the task, an earlier summary and the newest of the old
   messages go in, and a line says how many older ones did not fit.
 - **Time and cost** are counted per run, sub-agents, summaries and failed model calls included, and continue across a resume. The
   cost comes from the Claude Agent SDK, which prices each call at API rates.
@@ -279,8 +292,8 @@ to find 3 facts costs the parent the 3 facts, not the 30 files.
 
 | Mode | Check | What it does not check |
 |---|---|---|
-| `explore` | Outside code blocks, the answer has at least one `path:line` or `path:line-line` (`path#L12`, and further lines after a comma, are read too), and each one points at lines that exist in a file inside the workspace. An absolute path or a file that does not exist fails the check. What counts as a reference: a token whose last part looks like a file name (a known extension, a dot file, `Makefile` and the like), that names an existing file, or whose first folder exists in the workspace; `redis.prod:6379` and `library/python:3` do not count. This is a rule of thumb: a made-up path into a folder that does not exist, with an unknown ending, is not caught. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
-| `research` | (The check is on the report file. The short answer printed at the end is the model's own summary of it: every URL in it must have been fetched too, its sentences are not checked.) `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every quote names its source, `> "sentence" (URL)` on one or more `>` lines in a row (checked as a whole). Every source has at least one quote of 25 characters or more, and the quote is found in the stored text of that page as whole words and numbers (letter case, spacing, typographic quotes and dashes, invisible marks such as a soft hyphen, backticks, link marks and the bars between table cells are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. Words after the source on the same line are checked as part of the quote. A URL is read up to the first character that is not plain URL text, so a URL with `[`, `]` or `'` in it is cut there and will be reported as not fetched: write such a URL percent-encoded. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
+| `explore` | Outside code blocks, the answer has at least one `path:line` or `path:line-line` (`path#L12`, and further lines after a comma, are read too), and each one points at lines that exist in a file inside the workspace. A path outside the workspace or a file that does not exist fails the check. What counts as a reference: a token whose last part looks like a file name (a known extension, a dot file, `Makefile` and the like), that names an existing file, or whose first folder exists in the workspace; `redis.prod:6379` and `library/python:3` do not count. This is a rule of thumb: a made-up path into a folder that does not exist, with an unknown ending, is not caught. | That the line says what the answer claims. A question whose answer is "there is none" still needs a reference, for example to where it was looked for. |
+| `research` | (The check is on the report file. The short answer printed at the end is the model's own summary of it: every URL in it must have been fetched too, its sentences are not checked.) `report.md` exists in the report folder and cites at least one URL. Every URL in it (outside code) was fetched successfully in this run, by the agent or a sub-agent. Every quote names its source, `> "sentence" (URL)` on one or more `>` lines in a row (checked as a whole). Every source has at least one quote, and every quote has 25 characters or more and is found in the stored text of that page as whole words and numbers (letter case, spacing, typographic quotes and dashes, invisible marks such as a soft hyphen, backticks, link marks and the bars between table cells are ignored). The URL at the end of the line is the source; a link inside the quoted words counts as part of the quote only if the page has that link, otherwise it is a citation like any other. Words after the source on the same line are checked as part of the quote. A URL is read up to the first character that is not plain URL text, and without a punctuation mark at its end, so a URL with `[`, `]` or `'` in it, or one that ends in `.` or `!`, is cut there and will be reported as not fetched: fetch and write such a URL percent-encoded. | That the quote means what the report says it means, or that the other sentences about that source are supported. |
 | `code` | The command given with `--check` exits with 0, run by the harness in the same sandbox. Without `--check` there is no check. | Anything the command does not test. The agent can also make the check pass by changing the tests or what the check runs. At the end the harness lists every file the run changed, by a shell command too, and names changed files that git ignores: a check that passes because of a patched package in `node_modules/` passes on this computer only. |
 
 These checks are cheap and cannot be argued with, which is the point: they catch the invented line number, the
@@ -309,7 +322,7 @@ come from the record, and the command prints them before it starts. Resume only 
 record decides which command is run as the check, whether the shell has a sandbox and a network, and which
 folder the agent may write. The
 model does not come from the record; without `--model` the default is used. Each result is in the record as soon as
-its call ends, so what finished in a step is kept. A tool call that was cut
+its call and those before it in the step have ended, so what finished in a step is kept. A tool call that was cut
 off is **not** run again: the harness cannot know how far a command or an edit got, so the model gets an error
 result that says so. What the run had read is forgotten on purpose, so files must be read again before they are
 changed. Fetched pages and their text are remembered. Token counts continue (they are written on every line,
@@ -320,7 +333,7 @@ was cut while being written is removed first; any other damaged line is reported
 
 ## Not built
 
-Approval prompts; streaming; a terminal interface; native tool calling and prompt caching; other model
-providers; MCP; a plan or to-do tool; background commands; images; Windows (no sandbox and no shell tool there);
+Streaming; a full-screen terminal interface; native tool calling and prompt caching; other model
+providers; MCP; background commands; images; Windows (no sandbox and no shell tool there);
 a search provider with an API (the built-in search reads a public HTML results page and will break when that
 page changes); a symbol index or repository map for `explore` (it has list, search and read only).
