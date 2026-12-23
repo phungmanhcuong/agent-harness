@@ -139,6 +139,9 @@ def start_reader(stream: TextIO, handle: Callable[[str], None]) -> threading.Thr
         while True:
             try:
                 line = raw.readline().decode("utf-8", errors="replace") if raw is not None else stream.readline()
+                if not line and stream.isatty():   # Ctrl-D ends one read, not the terminal: an open question still needs its answer
+                    time.sleep(0.2)
+                    continue
             except UnicodeDecodeError:
                 continue   # (only for a stream without bytes underneath) this line is lost, the next one is read
             except (ValueError, OSError):

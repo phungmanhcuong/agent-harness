@@ -211,3 +211,13 @@ def test_a_command_approved_after_ctrl_c_runs_to_its_end(tmp_path: Path) -> None
     s.read_until("⏸  Paused.")
     s.type("\n")
     assert s.finish() == 0 and (ws / "made.txt").read_text() == "one\ntwo\n"
+
+
+def test_ctrl_d_does_not_end_the_typing(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, [READ, EDIT, "Fixed shop/cart.py:7"])
+    s = Session(["code", "fix the discount", "--dir", str(ws), "--model", f"fake:{script}"], ROOT)
+    s.read_until("y yes")
+    s.type("\x04")
+    time.sleep(1)
+    s.type("y\n")
+    assert s.finish(8) == 0 and "→ yes" in s.out
