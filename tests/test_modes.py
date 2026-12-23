@@ -298,3 +298,9 @@ def test_research_does_not_read_the_workspace_unless_asked(ws: Path) -> None:
     b = Agent(model, ws, Config(mode="research", report_dir=str(ws / "out2"), read_workspace=True))
     b.run("q")
     assert "API_SECRET" in model.calls[1][1][-1].text and "can be read" in model.calls[0][0]
+
+
+def test_an_address_that_only_looks_like_a_fetched_page_is_not_that_page(ws: Path, site: str) -> None:
+    fake = site.replace("//", "//www.who.int@")   # a reader sees www.who.int
+    status, problems = checked(ws, site, f"<p>{LIMIT}</p>", f'> "{LIMIT}" (SITE)\n\nThe WHO agrees ({fake}/paper).\n')
+    assert status == CHECK_FAILED and "never fetched" in problems[0]

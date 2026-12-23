@@ -47,6 +47,8 @@ def norm_url(url: str) -> str:
         port = f":{p.port}" if p.port and (p.scheme, p.port) not in (("http", 80), ("https", 443)) else ""
     except ValueError:
         return url.strip()
+    if "@" in p.netloc:   # https://www.who.int@a.example/ only looks like another site; web_fetch refuses such an address too
+        return url.strip()
     host = (p.hostname or "").lower()
     if ":" in host:
         host = f"[{host}]"   # an IPv6 address keeps its brackets, or its last part would read as a port
