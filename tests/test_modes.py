@@ -23,6 +23,20 @@ def test_references_and_urls_are_found() -> None:
         "https://e.org/a_(b)", "https://f.org/x", "https://g.org/y?q=1"]
 
 
+@pytest.mark.parametrize("ref", ["src/app.py:4\u20139999", "src/app.py:4\u20119999", "src/app.py:4,9999", "src/app.py:1, 4, 9999.", "src/app.py:1, 4-9999",
+                                 "src/app.py#L9999", "src/app.py#L4-L9999"])
+def test_every_line_of_a_range_or_a_list_must_exist(ws: Path, ref: str) -> None:
+    a = Agent(FakeModel([f"See README.md:1 and {ref}"]), ws, Config(check_rounds=0))
+    r = a.run("Where?")
+    assert r.status == CHECK_FAILED and "9999: the file has 5 lines" in r.problems[0]
+
+
+@pytest.mark.parametrize("text", ["src/app.py:4\u20135", "src/app.py:1, 4 and 5.", "src/app.py:4, 5", "src/app.py#L4-L5", "In src/app.py:4, 9999 items are read.",
+                                  "It is in src/app.py:4, 2026-12-05 was the date.", "src/app.py:4,\n9999 is the limit"])
+def test_right_lines_and_numbers_that_are_not_lines_pass(ws: Path, text: str) -> None:
+    assert Agent(FakeModel([text]), ws, Config(check_rounds=0)).run("Where?").status == DONE
+
+
 def research(ws: Path, steps: list) -> tuple[Agent, FakeModel]:
     model = FakeModel(steps)
     return Agent(model, ws, Config(mode="research", report_dir=str(ws / "out"), options=dict(OPTS))), model

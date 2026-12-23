@@ -61,7 +61,9 @@ class Mode:
 
 
 _SEG = r"(?:[\w.@+-]|\[[\w.@+-]*\]|\([\w.@+-]*\))+"   # one part of a path; [id] and (group) as some frameworks name folders
-_REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG}):(\d+)(?:-(\d+))?")
+_DASH = "[-\u2010-\u2015]"   # also the typographic dashes that models write in a range
+_REF = re.compile(rf"(?<![\w/.:@\]-])((?:\.{{0,2}}/)?(?:{_SEG}/)*{_SEG})(?::|#L)(\d+)(?:{_DASH}L?(\d+))?")
+_MORE = re.compile(rf", ?(\d+)(?:{_DASH}(\d+))?(?!\.?\d| *{_DASH}* *[\w%])")   # a.py:4, 9 (but not: a.py:4, 9 items)
 _PLAIN_NAMES = frozenset({"makefile", "dockerfile", "rakefile", "gemfile", "procfile", "justfile", "license", "readme", "changelog"})
 _URL = re.compile(r"https?://[!#-&(-;=?-Z_a-z~]+", re.IGNORECASE)   # printable ASCII that can be in a URL; typographic punctuation ends it
 
@@ -81,13 +83,16 @@ def _file_like(path: str) -> bool:
 
 
 def _refs(text: str, exists: Callable[[str], bool] | None = None) -> list[tuple[str, int, int]]:
-    """(path, first line, last line) for every path:line or path:line-line in the text. A token that
-    does not look like a file name still counts when such a file exists (docs/guide:3)."""
+    """(path, first line, last line) for every path:line, path:line-line, path#Lline and further line after a comma. A
+    token that does not look like a file name still counts when such a file exists (docs/guide:3)."""
     out = []
     for m in _REF.finditer(text):
         if _file_like(m.group(1)) or (exists is not None and exists(m.group(1))):
-            first = int(m.group(2))
-            out.append((m.group(1), first, int(m.group(3)) if m.group(3) else first))
+            lines, at = [(m.group(2), m.group(3))], m.end()
+            while more := _MORE.match(text, at):
+                lines.append((more.group(1), more.group(2)))
+                at = more.end()
+            out += [(m.group(1), int(first), int(last or first)) for first, last in lines]
     return out
 
 
