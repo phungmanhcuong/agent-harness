@@ -166,3 +166,13 @@ def test_an_answer_the_output_cannot_show_does_not_lose_the_summary(ws: Path, tm
     run = harness("explore", "q", "--dir", str(ws), "--model", script(tmp_path, [f"{text}, {ANSWER}"]))
     p = subprocess.run(run, stdin=subprocess.DEVNULL, capture_output=True, env={**os.environ, "PYTHONIOENCODING": encoding})
     assert p.returncode == 0 and b"Run folder:" in p.stderr, p.stderr[-300:]
+
+
+def test_a_run_that_is_not_done_names_the_command_to_go_on(ws: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    model = script(tmp_path, [{"tool_calls": [{"name": "list", "args": {}}]}])
+    assert main(["explore", "q", "--dir", str(ws), "--max-tokens", "1", "--model", model]) == 1
+    assert "used so far)" in capsys.readouterr().err.splitlines()[-1]
+    assert main(["explore", "q", "--dir", str(ws), "--max-turns", "1", "--model", model]) == 1
+    command = capsys.readouterr().err.splitlines()[-1].split("To go on: harness ")[1]
+    script(tmp_path, [ANSWER])
+    assert main(command.split()) == 0 and "To go on" not in capsys.readouterr().err

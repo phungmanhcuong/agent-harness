@@ -19,7 +19,7 @@ from typing import Any
 from .checkpoints import CheckpointError, describe, undo
 from .inbox import Inbox
 from .lessons import USABLE_WITHOUT_APPROVAL, problem_of, store_for
-from .loop import DONE, Agent, Config, Result
+from .loop import DONE, TOKEN_LIMIT, Agent, Config, Result
 from .messages import Reply, ToolCall
 from .model import FakeModel, Model, ModelError
 from .modes import MODES, REPORT_NAME, warnings
@@ -401,6 +401,10 @@ def _main(argv: list[str] | None) -> int:
         print(f"harness: {e}", file=sys.stderr)
         return 2
     report(result, agent.config)   # the agent's own settings: it has filled in the report folder
+    if not result.ok:
+        same = "" if a.model == "claude" else f" --model {a.model}"   # the record does not keep it
+        limit = f" --max-tokens N   (more than the {result.usage.tokens:,} used so far)" if result.status == TOKEN_LIMIT else ""
+        print(f"  To go on: harness resume {result.run_dir}{same}{limit}", file=sys.stderr)
     return 0 if result.ok else 1
 
 
