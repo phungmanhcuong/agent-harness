@@ -138,6 +138,12 @@ def test_env_values_with_a_password_in_a_url_are_dropped() -> None:
     assert env == {"DOCS_URL": "https://example.org/a", "GIT_AUTHOR_NAME": "A"}
 
 
+def test_a_webhook_address_is_dropped() -> None:
+    # Whoever has the address can post to the channel: the address itself is the secret.
+    env = clean_env({"SLACK_WEBHOOK_URL": "https://hooks.example/services/x", "DOCS_URL": "https://example.org/a"})
+    assert env == {"DOCS_URL": "https://example.org/a"}
+
+
 @pytest.mark.skipif(sandbox_kind() != "sandbox-exec", reason="macOS only")
 def test_macos_sandbox_cannot_start_programs_outside_itself(ctx: Context) -> None:
     # `open` asks the system to start a program, which would then run outside the sandbox.

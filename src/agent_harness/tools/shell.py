@@ -27,7 +27,7 @@ DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 MAX_OUTPUT = 30_000
 # Variables with these words in the name are not passed to the command.
-SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "COOKIE", "SESSION", "DSN")
+SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "COOKIE", "SESSION", "DSN", "WEBHOOK")
 SECRET_NAME = re.compile(r"AUTH(?!OR(?:_|$))|_PWD$|^(NETRC|KUBECONFIG|DOCKER_CONFIG)$")   # GIT_AUTHOR_NAME stays; AUTHORIZATION goes
 SECRET_PREFIXES = ("AWS_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_", "GOOGLE_", "AZURE_", "SSH_")
 # Read access to these is denied inside the sandbox (best effort; the home folder as a whole stays readable).
