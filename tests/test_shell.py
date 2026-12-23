@@ -43,6 +43,13 @@ def test_runs_in_the_workspace_and_reports_failure(ctx: Context, ws: Path) -> No
 
 
 @sandboxed
+def test_uv_gets_a_cache_that_it_can_write(ctx: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`uv run pytest` stops at once when uv cannot write its cache, and that is in the home folder."""
+    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+    assert run_command(ctx, 'mkdir "$UV_CACHE_DIR" && echo ok > "$UV_CACHE_DIR/x" && cat "$UV_CACHE_DIR/x"') == (0, "ok\n")
+
+
+@sandboxed
 def test_cannot_write_outside_the_workspace(ctx: Context, ws: Path) -> None:
     # Next to the workspace. On Linux this is under /tmp, which the command sees as an empty folder of its
     # own: the write may "work" there, but it must never reach the real disk.

@@ -234,6 +234,8 @@ def run_command(ctx: Context, command: str, timeout: int = DEFAULT_TIMEOUT) -> t
             argv[0] = program or argv[0]
         env = clean_env(dict(os.environ))
         env.update({"TMPDIR": str(tmp), "HARNESS": "1"})
+        if not ctx.options.get("unsafe_shell") and ws.root not in Path(os.path.realpath(env.get("UV_CACHE_DIR") or "/")).parents:
+            env["UV_CACHE_DIR"] = str(tmp / "uv-cache")   # uv stops when it cannot write its cache, and the home folder is closed
         # Output goes to a file, not a pipe: a child that outlives the command cannot hold the tool by
         # keeping a pipe open, and a flood of output does not sit in memory.
         with tempfile.TemporaryFile() as out:
