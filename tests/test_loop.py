@@ -75,6 +75,14 @@ def test_turn_limit(ws: Path) -> None:
     assert r.status == TURN_LIMIT and r.usage.model_calls == 3 and "turn limit of 3" in r.problems[0]
 
 
+def test_a_limit_right_after_a_failed_check_says_what_the_check_found(ws: Path) -> None:
+    a, _ = agent(ws, ["See src/app.py:99."], max_turns=1)
+    r = a.run("q")
+    assert r.status == TURN_LIMIT and r.problems[1:] == ["the last answer did not pass the check: src/app.py:99: the file has 5 lines"]
+    a, _ = agent(ws, ["See src/app.py:99.", calls(call("list"))], max_turns=2)
+    assert a.run("q").problems == ["the turn limit of 2 was reached"]     # the model was working on it
+
+
 def test_same_calls_again_and_again_end_the_run(ws: Path) -> None:
     model = FakeModel([calls(call("read", path="src/app.py"))], repeat_last=True)
     a = Agent(model, ws, Config(same_call_limit=5))

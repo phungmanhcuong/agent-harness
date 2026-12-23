@@ -559,6 +559,7 @@ class Agent:
         c = self.config
         status, answer, problems = TURN_LIMIT, "", []
         check_rounds = 0
+        found: list[str] = []   # what the check found in the last answer, until the model works on
         for _ in range(c.max_turns):
             if self.parent is not None and self._hold_for_sub():
                 status = STOPPED
@@ -583,7 +584,7 @@ class Agent:
             except ModelError as e:   # a stop while a failed call waited for its next try is a stop, not an error
                 status, problems = STOPPED if self._root()._stop_requested.is_set() else MODEL_ERROR, [str(e)]
                 if status == MODEL_ERROR and self._total_tokens() >= c.max_tokens:
-                    status = TOKEN_LIMIT
+                    status, found = TOKEN_LIMIT, problems
                 break
             calls = tuple(ToolCall(f"t{self.usage.model_calls}-{i}", tc.name, tc.args) for i, tc in enumerate(reply.tool_calls))
             self._add(Message("assistant", reply.text, calls))
@@ -620,12 +621,14 @@ class Agent:
                     status = CHECK_FAILED
                     break
                 check_rounds += 1
+                found = [f"the last answer did not pass the check: {p}" for p in problems]
                 self.transcript.event("check_failed", round=check_rounds, problems=problems)
                 if answer.strip():   # an empty reply is the model's slip, not something about the project
                     self._note_failure("\n".join(problems))
                 self._add(Message("user", context.CHECK_PREFIX + " Fix them, then give the final answer again.\n- " + "\n- ".join(problems)))
                 continue
             results = self._run_tools(calls)
+            found = []
             worst = 0
             for i, (tc, m) in enumerate(zip(calls, results, strict=True)):
                 # The same call with the same result, however many other calls came between, unless one of them was new and
@@ -666,9 +669,9 @@ class Agent:
             problems = ["stopped by the person"]
             self.transcript.event("stopped")
         if status == TURN_LIMIT:
-            problems = [f"the turn limit of {c.max_turns} was reached"]
+            problems = [f"the turn limit of {c.max_turns} was reached", *found]
         elif status == TOKEN_LIMIT:
-            problems = [f"the token limit of {c.max_tokens} was reached"]
+            problems = [f"the token limit of {c.max_tokens} was reached", *found]
         ignored: list[str] = []
         # Only a full list is given as the list of changes: if snapshots stopped during the run, later changes are not known.
         if self.checkpoints is not None and self.checkpoints.ok and self.checkpoints.start and self.checkpoints.last:
