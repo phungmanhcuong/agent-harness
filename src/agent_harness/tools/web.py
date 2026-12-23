@@ -33,6 +33,7 @@ TOTAL_TIMEOUT = 60.0       # seconds for one page, all redirects included
 MAX_REDIRECTS = 5
 AGENT = "agent-harness/0.1 (research tool)"
 SEARCH_URL = "https://lite.duckduckgo.com/lite/?q={q}"
+_IN_URL = "%/:=&?#~+!$,;'@()*[]"   # what stays as it is in a URL, besides letters, digits and -._
 SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "head", "template", "iframe"})
 BLOCK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "pre", "table", "ul", "ol",
                         "dt", "dd", "header", "footer", "main", "nav", "aside", "blockquote", "figcaption", "caption", "option", "summary"})
@@ -293,6 +294,11 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str, bool]:
     timer.daemon = True
     timer.start()
     try:
+        try:   # a host name with other letters has its own spelling in ASCII (müller.example)
+            url = re.sub(r"(?<=://)[^/?#]*[^\x00-\x7f][^/?#]*", lambda m: m[0].encode("idna").decode(), url.strip(), count=1)
+        except UnicodeError as e:
+            raise ToolError(f"not a valid URL: {_short(url)}") from e
+        url = urllib.parse.quote(url, safe=_IN_URL)   # letters outside ASCII and spaces, as a browser sends them
         for _ in range(MAX_REDIRECTS + 1):
             opener = _pinned_opener(check_url(url, allow_private), sockets)
             req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"})
@@ -316,7 +322,7 @@ def get(url: str, allow_private: bool = False) -> tuple[str, str, str, bool]:
                         raise ToolError(f"the connection to {_short(url)} broke off after {got} of {size} bytes")
             except urllib.error.HTTPError as e:
                 if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
-                    url = urllib.parse.urljoin(url, e.headers["Location"])
+                    url = urllib.parse.urljoin(url, urllib.parse.quote(e.headers["Location"], safe=_IN_URL, encoding="latin-1"))   # its bytes, as they came
                     continue
                 raise ToolError(f"HTTP {e.code} for {_short(url)}") from e
             except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError) as e:

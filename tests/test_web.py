@@ -102,6 +102,16 @@ def test_redirect_is_followed_and_both_urls_count(ro: Context, site: str) -> Non
     assert {norm_url(site + "/old"), norm_url(site + "/new")} <= ro.fetched
 
 
+def test_an_address_with_other_letters_or_a_space_is_fetched_also_after_a_redirect(ro: Context, site: str) -> None:
+    conftest.PAGES["/wiki/H%C3%A0_N%E1%BB%99i"] = (200, "text/plain", "The capital.", {})
+    conftest.PAGES["/my%20file.txt"] = (200, "text/plain", "My file.", {})
+    conftest.PAGES["/old"] = (302, "text/plain", "", {"Location": "/wiki/Hà_Nội".encode().decode("latin-1")})   # sent as plain UTF-8, as some servers do
+    ro.options["allow_private_urls"] = True
+    for path, text in (("/wiki/Hà_Nội", "The capital."), ("/my file.txt", "My file."), ("/old", "The capital.")):
+        assert text in FETCH_TOOL.run(ro, {"url": site + path})
+    assert norm_url(site + "/wiki/H%C3%A0_N%E1%BB%99i") in ro.fetched   # the spelling a report must cite
+
+
 def test_redirect_to_a_private_address_is_refused(ro: Context, site: str, monkeypatch: pytest.MonkeyPatch) -> None:
     conftest.PAGES["/go"] = (302, "text/plain", "", {"Location": "http://169.254.169.254/latest/meta-data/"})
     real = check_url
