@@ -132,7 +132,7 @@ stays the default.
   itself (`Origin`), as JSON; a strict Content-Security-Policy; agent text is always shown as text. Every reply,
   errors included, goes through the same checks.
 - **Behaviour, checked in a real browser:** the page keeps still (only the steps scroll); "Sent" shows at once, and a
-  text that is too long is refused, never cut; a new approval card waits 0.8 seconds before its buttons work; a failed
-  send gives the buttons back; a sub-agent's rows never change the page's state; the whole answer is shown when the
-  run ends; the talk box closes then, and opens again when the run is resumed; if the harness is gone, the page says
-  so.
+  text that is too long is refused, never cut; Pause and Stop show at once that they were received, and take effect
+  after the step in progress; a new approval card waits 0.8 seconds before its buttons work; a failed send gives the
+  buttons back; a sub-agent's rows never change the page's state; the whole answer is shown when the run ends; the
+  talk box closes then, and opens again when the run is resumed; if the harness is gone, the page says so.

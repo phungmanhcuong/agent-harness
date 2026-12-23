@@ -208,3 +208,9 @@ def test_the_page_says_when_the_harness_is_gone(live: WebPage) -> None:
     body = _get(live, "/")[2].decode()
     assert 'if (!over) { setStatus("not connected"); line(' in body                 # not "working" for ever
     assert "listen().catch(lost);" in body and "\n  lost();\n" in body              # when the stream breaks, and when it just ends
+
+
+def test_pause_and_stop_show_at_once_that_they_were_received(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert '$("pause").onclick = () => wish("/pause", "pausing…");' in body and '$("stop").onclick = () => wish("/stop", "stopping…");' in body
+    assert 'if (await post(path)) { sent("Received. It takes effect after the step in progress.");' in body

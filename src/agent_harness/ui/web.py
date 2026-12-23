@@ -426,7 +426,10 @@ $("send").onclick = async () => {
   const ok = await post("/message", {text: m});
   if (ok) { $("message").value = ""; sent("Sent. The agent reads it before its next step."); }
 };
-$("pause").onclick = () => post("/pause"); $("resume").onclick = () => post("/resume"); $("stop").onclick = () => post("/stop");
+async function wish(path, status) {   // the run takes it after the step in progress, which can last minutes: show at once that it is known
+  if (await post(path)) { sent("Received. It takes effect after the step in progress."); if (!over && $("status").textContent !== "paused") setStatus(status); }
+}
+$("pause").onclick = () => wish("/pause", "pausing…"); $("resume").onclick = () => post("/resume"); $("stop").onclick = () => wish("/stop", "stopping…");
 listen().catch(lost);
 </script></body></html>
 """
