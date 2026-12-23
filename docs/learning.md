@@ -48,7 +48,8 @@ No lesson is written when:
 - the "failure" was an empty reply, or a check that never ran (refused, paused) or that you stopped with Ctrl-C;
 - the writer answers `NONE`, or its lesson fails the filter below.
 
-One extra model call writes each lesson, at most 3 per run. The same lesson twice is kept once, with a count.
+One extra model call writes each lesson, at most 3 per run. The same lesson twice, word for word, is kept once, with a
+count.
 
 ## What a lesson looks like
 

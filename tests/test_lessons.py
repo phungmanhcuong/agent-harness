@@ -867,3 +867,17 @@ def test_a_resumed_run_remembers_the_fix_made_before_it_stopped(ws: Path) -> Non
     lessons = store_for(ws).all()
     assert [x["text"] for x in lessons] == ["Amounts in money.py are whole cents."]
     assert "+    return 500" in lessons[0]["evidence"]["fix"] and "-    return 4.99" in lessons[0]["evidence"]["fix"]
+
+
+@pytest.mark.parametrize("old, new", [
+    ("Answers must come within 30 seconds, because the gateway closes the connection after that and the client retries.",
+     "Answers must come within 60 seconds, because the gateway closes the connection after that and the client retries."),
+    ("Run the seed script before the migrations.", "Run the migrations before the seed script."),
+    ("find() returns -1 when nothing is found.", "find() returns 1 when nothing is found."),
+])
+def test_a_corrected_lesson_is_not_taken_for_the_old_one(ws: Path, old: str, new: str) -> None:
+    store = store_for(ws)
+    store.add({"mode": "code", "text": old, "kind": "person", "trust": "person", "evidence": {}})
+    assert store.similar(new, "code", "person") is None
+    same = store.similar(old, "code", "person")
+    assert same is not None and same["id"] == "L1"

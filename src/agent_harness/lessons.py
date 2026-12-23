@@ -145,13 +145,6 @@ def words(text: str, boilerplate: bool = False) -> list[str]:
     return out
 
 
-_NEGATION = re.compile(r"(?i)\b(not|no|never|don't|dont|doesn't|isn't|aren't|won't|can't|cannot|without|avoid)\b")
-
-
-def _negated(text: str) -> bool:
-    return bool(_NEGATION.search(text))
-
-
 def paths_in(text: str) -> list[str]:
     return [m.group(1) for m in _PATHLIKE.finditer(text)]
 
@@ -334,18 +327,13 @@ class LessonStore:
         return found
 
     def similar(self, text: str, mode: str, trust: str = "outside") -> dict[str, Any] | None:
-        """An existing lesson that says the same, and that can stand for the new one: of the same trust, or approved.
-        (A person's correction must not just add a count to a lesson that waits for approval.)"""
-        mine = set(words(text))
+        """An existing lesson with the same text, and that can stand for the new one: of the same trust, or approved.
+        (A person's correction must not just add a count to a lesson that waits for approval, nor to the lesson it
+        corrects: another number, a sign, or two words swapped turn a rule around.)"""
         for x in self.all():
-            if _negated(text) != _negated(x["text"]):
-                continue   # "do not use X" is never the same lesson as "use X", however many words they share
-            if x["mode"] != mode or x["status"] not in ("new", "approved"):
+            if x["text"] != text or x["mode"] != mode or x["status"] not in ("new", "approved"):
                 continue
-            if x.get("trust") != trust and x["status"] != "approved":
-                continue
-            theirs = set(words(x["text"]))
-            if mine and theirs and len(mine & theirs) / len(mine | theirs) >= 0.8:
+            if x.get("trust") == trust or x["status"] == "approved":
                 return x
         return None
 
