@@ -197,3 +197,8 @@ def test_the_page_opens_again_when_a_run_is_resumed(live: WebPage) -> None:
     then = body.split('if (row.name === "resumed") {')[1].split("\n  }")[0]
     assert 'busy(["send", "pause", "resume", "stop", "message"], false)' in then and 'setStatus("working")' in then
     assert "openApproval = openQuestion = null" in then                            # a card from before the cut is not left open
+
+
+def test_the_whole_answer_is_shown_when_the_run_ends(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert 'id="result-text"' in body and 'text($("result-text"), row.answer)' in body   # the steps show only its first 160 characters

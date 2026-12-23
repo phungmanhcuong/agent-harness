@@ -300,6 +300,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16p
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
 .card h2{font-size:14px;margin:0 0 8px}
 #steps{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow-y:auto}
+#result-text{white-space:pre-wrap;overflow-wrap:anywhere}
 #sent{color:var(--green);font-size:13px;min-height:1.4em;margin-top:6px}
 #approval-shown{unicode-bidi:bidi-override;direction:ltr}
 .green{color:var(--green)}.red{color:var(--red)}.yellow{color:var(--yellow)}.dim{color:var(--dim)}.cyan{color:var(--blue)}.bold{font-weight:600}
@@ -315,6 +316,7 @@ input,textarea{font:inherit;width:100%;padding:6px 8px;border-radius:6px;border:
 <input id="reason" placeholder="Reason for no (optional, goes to the agent)">
 <div><button id="yes" class="yes">Yes</button><button id="no" class="no">No</button><button id="always"></button></div></div>
 <div id="question" class="card hidden"><h2>The agent asks</h2><p id="question-text"></p><input id="answer" placeholder="Your answer"><button id="send-answer">Answer</button></div>
+<div id="result" class="card hidden"><h2 id="result-title"></h2><div id="result-text"></div></div>
 <div class="card"><h2>Steps</h2><div id="steps"></div></div></section>
 <aside><div class="card"><h2>Plan</h2><div id="plan" class="dim">No plan yet.</div></div>
 <div class="card"><h2>Talk to the agent</h2><textarea id="message" rows="3" placeholder="It reads this before its next step"></textarea>
@@ -350,7 +352,7 @@ function handle(ev) {
   const row = ev.row;
   if (row.label) return;   // a sub-agent's rows are lines only, never page state (plan, cards, pause, status)
   if (row.name === "resumed") {   // the run goes on after its end, or after it was cut: open the page again, drop cards that nobody waits for
-    openApproval = openQuestion = null; for (const id of ["approval", "question", "resume"]) $(id).classList.add("hidden");
+    openApproval = openQuestion = null; for (const id of ["approval", "question", "result", "resume"]) $(id).classList.add("hidden");
     $("pause").classList.remove("hidden"); busy(["send", "pause", "resume", "stop", "message"], false); $("message").placeholder = talk; setStatus("working");
   }
   if (row.type === "start" && !row.label) { text($("task"), row.task + "  (" + row.mode + " mode)"); setStatus("working"); }
@@ -373,6 +375,7 @@ function handle(ev) {
   if (row.name === "resumed_by_person") { setStatus("working"); $("resume").classList.add("hidden"); $("pause").classList.remove("hidden"); }
   if (row.type === "end" && !row.label) {
     setStatus(row.status === "done" ? "done" : "not done: " + row.status);
+    if (row.answer) { text($("result-title"), row.status === "done" ? "Answer" : "The last thing the agent said"); text($("result-text"), row.answer); $("result").classList.remove("hidden"); }
     busy(["send", "pause", "resume", "stop"], true);      // nothing can reach a run that has ended
     $("message").disabled = true; $("message").placeholder = "The run has ended; messages can no longer reach it.";
     $("approval").classList.add("hidden"); $("question").classList.add("hidden");

@@ -133,4 +133,4 @@ stays the default.
   errors included, goes through the same checks.
 - **Behaviour, checked in a real browser:** the page keeps still (only the steps scroll); "Sent" shows at once; a new
   approval card waits 0.8 seconds before its buttons work; a failed send gives the buttons back; a sub-agent's rows
-  never change the page's state; the talk box closes when the run ends, and opens again when the run is resumed.
+  never change the page's state; the whole answer is shown when the run ends; the talk box closes then, and opens again when the run is resumed.
