@@ -153,3 +153,12 @@ def test_ctrl_c_twice_stops_and_the_run_can_be_resumed(tmp_path: Path) -> None:
     s.read_until("Stopped by the person")
     assert s.finish() == 1
     assert "[stopped]" in s.out
+
+
+def test_the_end_of_a_run_cannot_control_the_terminal(tmp_path: Path) -> None:
+    ws, script = project(tmp_path, ["\x1b[2JAll fine ⚠️, see shop/cart.py:7"] * 4)
+    args = ["code", "q", "--dir", str(ws), "--unsafe-shell", "--check", "printf '\\033[2J'; false", "--model", f"fake:{script}"]
+    s = Session(args, ROOT)
+    assert s.finish() == 1 and "\x1b" not in s.out and "⟨ESC⟩[2JAll fine ⚠️, see" in s.out   # an emoji stays an emoji
+    piped = subprocess.run([sys.executable, "-m", "agent_harness.cli", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert piped.stdout == "\x1b[2JAll fine ⚠️, see shop/cart.py:7\n"   # a script gets the exact text

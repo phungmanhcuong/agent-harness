@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import re
 import signal
 import sys
 import time
@@ -120,44 +121,52 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+STEERS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")   # control and direction characters
+
+
 def report(result: Result, config: Config) -> None:
-    print(result.answer, flush=True)   # before the lines on standard error, so they arrive in this order
+    # On a terminal the model's text must not move the cursor or turn words around. A file or a pipe gets the exact text.
+    answer = STEERS.sub(lambda m: visible(m[0]), result.answer) if sys.stdout.isatty() else result.answer
+    print(answer, flush=True)   # before the lines on standard error, so they arrive in this order
     u = result.usage
-    err = sys.stderr
+
+    def say(text: str) -> None:   # a file name or the output of the check can hold such characters too
+        print(visible(text), file=sys.stderr)
+
     cost = f", about ${u.cost_usd:.2f} at API prices" if u.cost_usd else ""
-    print(f"\n[{result.status}] {u.seconds:.0f} s, {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens{cost}, "
-          f"{u.compactions} compactions. Run folder: {result.run_dir}", file=err)
+    say(f"\n[{result.status}] {u.seconds:.0f} s, {u.model_calls} model calls, {u.tool_calls} tool calls, {u.tokens} tokens{cost}, "
+        f"{u.compactions} compactions. Run folder: {result.run_dir}")
     if config.mode == "code":
         if result.changes is not None:
-            print(f"  Changed: {describe(result.changes)}", file=err)
+            say(f"  Changed: {describe(result.changes)}")
             paths = [c["path"] for c in result.changes]
             if result.repositories:
-                print(f"  Not tracked: {', '.join(result.repositories)} (a separate repository inside the project)", file=err)
+                say(f"  Not tracked: {', '.join(result.repositories)} (a separate repository inside the project)")
             by_tools = sorted(set(result.changed) - set(paths))
             uncovered = by_tools + sorted(set(result.ignored) - set(by_tools))
             if uncovered:
                 more = f" and {len(uncovered) - 8} more" if len(uncovered) > 8 else ""
-                print(f"  Also changed, not covered by undo: {', '.join(uncovered[:8])}{more} (git ignores them, or they are inside another "
-                      "repository)", file=err)
+                say(f"  Also changed, not covered by undo: {', '.join(uncovered[:8])}{more} (git ignores them, or they are inside another "
+                    "repository)")
                 paths += by_tools
             if result.changes:
-                print(f"  Undo all changes of this run: harness undo {result.run_dir}", file=err)
+                say(f"  Undo all changes of this run: harness undo {result.run_dir}")
         else:
-            print(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not "
-                  "tracked (no snapshots: git is missing or the project is too large); look at the diff.", file=err)
+            say(f"  Files changed by edit and write: {', '.join(result.changed) or 'none'}. Changes made by shell commands are not "
+                "tracked (no snapshots: git is missing or the project is too large); look at the diff.")
             paths = list(result.changed)
         for warning in warnings(config.check, paths):
-            print(f"  {warning}", file=err)
+            say(f"  {warning}")
         if config.check and result.ok:
-            print(f"  The check `{config.check}` ended with exit code 0. Its last lines:", file=err)
-            for line in [x.strip() for x in visible(result.check_output).split("\n") if x.strip()][-3:] or ["(no output)"]:
-                print(f"    {line[:160]}", file=err)
+            say(f"  The check `{config.check}` ended with exit code 0. Its last lines:")
+            for line in [x.strip() for x in result.check_output.split("\n") if x.strip()][-3:] or ["(no output)"]:
+                say(f"    {line[:160]}")
     file = Path(config.report_dir) / REPORT_NAME
     if config.mode == "research" and file.is_file():
-        print(f"  Report: {file} (" + ("the check was on this file; of the answer above only the URLs were checked)" if result.ok
-                                       else "it has not passed the check)"), file=err)
+        say(f"  Report: {file} (" + ("the check was on this file; of the answer above only the URLs were checked)" if result.ok
+                                     else "it has not passed the check)"))
     for problem in result.problems:
-        print(f"  - {problem}", file=err)
+        say(f"  - {problem}")
 
 
 @contextlib.contextmanager

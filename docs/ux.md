@@ -36,7 +36,7 @@ Every step appears as one short line while the agent works, in the terminal by d
 - `--quiet` shows only the result, `--verbose` the full tool results. Colour only in a real terminal; `NO_COLOR`
   turns it off.
 - Control characters in what the model writes (cursor moves, bidirectional overrides) are written out, never obeyed,
-  so a line on screen cannot hide what really runs.
+  so a line on screen cannot hide what really runs. A file or a pipe gets the answer exactly as the model wrote it.
 - `harness watch RUN_DIR` shows the same lines from another terminal, also for a run that was resumed.
 
 ## 2. Stepping in while it runs
