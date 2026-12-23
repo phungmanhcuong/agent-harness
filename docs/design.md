@@ -213,7 +213,7 @@ address for the check and a local one for the fetch. The TLS certificate is stil
 name. An IPv6 address that only wraps an IPv4 one (mapped, 6to4, Teredo, NAT64) is judged by the address inside.
 
 Text from outside (a page with its title, search results, the output of the check command) is returned between two marker
-lines that carry a one-time code, so the text cannot contain a line that looks like its own end. The text of every fetched page is kept in the run folder.
+lines that carry a code made from the text with a secret key, so the text cannot contain a line that looks like its own end. The text of every fetched page is kept in the run folder.
 
 `web_search` reads a public HTML results page (DuckDuckGo's "lite" page), because that needs no key. It is the
 weakest part: the page can change, and when it answers with a human check the tool says so and does not try to
