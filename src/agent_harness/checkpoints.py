@@ -104,8 +104,9 @@ class Checkpoints:
         # The person's own ignore file is never read; this run's list of left-out folders is.
         excludes = str(self.exclude) if self.exclude.exists() else os.devnull
         try:
+            # A session of its own: Ctrl-C in the terminal is for the run (it pauses), not for a git that is taking a snapshot.
             out = subprocess.run([self.git, *SAFE, "-c", f"core.excludesFile={excludes}", *args], cwd=self.root, env=env, input=data,
-                                 capture_output=True, timeout=TIMEOUT, check=False)
+                                 capture_output=True, timeout=TIMEOUT, check=False, start_new_session=True)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise CheckpointError(f"git {args[0]}: {e}") from e
         if out.returncode != 0:
@@ -173,21 +174,31 @@ class Checkpoints:
         the run was working since the last snapshot; if nothing changed, that one is given back."""
         if not self.ok:
             return None
-        try:
-            tree = self.tree()
-            if not own and tree == self.files:
-                return self.last
-            if self.start is None:   # if the run changes .gitignore, these files will look new, but they were there
-                self.there.write_text(self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"), encoding="utf-8")
-            commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
-            # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
-            fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
-            os.close(fd)
-            copy_index(self.index, Path(part))
-            os.replace(part, self.seed)
-        except (CheckpointError, OSError) as e:
-            self.ok, self.reason = False, str(e)
-            return None
+        for wait in (0.1, 0.3, 0.9, 0):
+            try:
+                return self._snapshot(label, own)
+            except (CheckpointError, OSError) as e:
+                self.reason = str(e)
+                if isinstance(e.__cause__, subprocess.TimeoutExpired):
+                    break
+                time.sleep(wait)   # another program can be the reason: a file vanished while git read it, or a second run sets up the same store
+        self.ok = False
+        return None
+
+    def _snapshot(self, label: str, own: bool) -> str | None:
+        Path(f"{self.index}.lock").unlink(missing_ok=True)   # left by a git that was killed; nobody else uses the index of this run
+        tree = self.tree()
+        if not own and tree == self.files:
+            return self.last
+        if self.start is None:   # if the run changes .gitignore, these files will look new, but they were there
+            there = self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+            self.there.write_text(there + "".join(f"{r}/\0" for r in self.repositories(tree)), encoding="utf-8")
+        commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
+        # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
+        fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
+        os.close(fd)
+        copy_index(self.index, Path(part))
+        os.replace(part, self.seed)
         if self.start is None:
             self.start = commit
         self.last, self.files = commit, tree

@@ -7,6 +7,7 @@ import json
 import shlex
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -502,6 +503,17 @@ def test_a_command_in_the_sandbox_cannot_make_the_next_snapshot_run_a_program(ws
     assert not marker.exists()
 
 
+def test_undo_keeps_the_files_of_a_repository_whose_git_folder_the_run_removed(ws: Path) -> None:
+    (ws / "vendor").mkdir()
+    (ws / "vendor" / "lib.py").write_text("x = 1\n")
+    _git("init", "-q", cwd=ws / "vendor")
+    _git("add", ".", cwd=ws / "vendor")
+    _git("commit", "-qm", "x", cwd=ws / "vendor")
+    a = run_code(ws, [calls(call("shell", command="rm -rf vendor/.git && echo n > new.txt")), "Vendored it"])
+    assert "vendor/lib.py" in undo(a.run_dir)                          # named as left alone
+    assert (ws / "vendor" / "lib.py").exists() and not (ws / "new.txt").exists()
+
+
 @pytest.mark.skipif(not sandbox_kind(), reason="needs a sandbox")
 @pytest.mark.parametrize("program", ["git", "bwrap", "sandbox-exec"])
 def test_a_program_that_a_command_wrote_into_the_project_is_never_started(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str) -> None:
@@ -632,3 +644,82 @@ def test_undo_does_not_call_the_state_at_a_resume_the_state_before_the_run(ws: P
     Agent.resume(FakeModel([calls(call("shell", command="echo 2 > two.txt")), "Done"]), a.run_dir, max_turns=5).resume_run()
     with pytest.raises(ValueError, match="no snapshots .a full disk"):
         undo(a.run_dir)
+
+
+# -- one small event does not take undo away for the whole run ---------------------------------------------------------------
+
+
+def test_a_file_that_vanishes_during_a_snapshot_does_not_end_undo(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_harness.checkpoints import CheckpointError
+    real, adds = Checkpoints._git, []
+
+    def git(self: Checkpoints, *args: str, **how: Any) -> str:
+        if args[0] == "add":
+            adds.append(1)
+            if len(adds) == 2:                                          # git's words when another program removes a file it was about to read
+                raise CheckpointError("git add: fatal: unable to stat 'tests/tmp/0.db': No such file or directory")
+        return real(self, *args, **how)
+
+    monkeypatch.setattr(Checkpoints, "_git", git)
+    a = run_code(ws, [calls(call("shell", command="echo n > one.txt")), calls(call("shell", command="echo n > two.txt")), "Done"])
+    assert a.result_changes is not None and [c["path"] for c in a.result_changes] == ["one.txt", "two.txt"]
+
+
+def _first_snapshot(ws: str, home: str, name: str, at: float, out: Any) -> None:
+    import os
+    import time as clock
+    os.environ["HARNESS_HOME"] = home
+    cp = Checkpoints(Path(ws), Path(ws) / ".harness" / "runs" / name)
+    clock.sleep(max(0.0, at - clock.time()))
+    out.put((cp.snapshot("start") is not None, cp.reason))
+
+
+def test_two_runs_that_start_together_in_a_new_project_both_have_snapshots(ws: Path, tmp_path: Path) -> None:
+    import multiprocessing as mp
+    import time as clock
+    ctx = mp.get_context("spawn")
+    out = ctx.Queue()
+    at = clock.time() + 2.5
+    args = [(str(ws), str(tmp_path / f"home{k}"), f"{k}{run}", at + k * 0.4, out) for k in range(4) for run in "ab"]
+    ps = [ctx.Process(target=_first_snapshot, args=a) for a in args]
+    for p in ps:
+        p.start()
+    results = [out.get(timeout=30) for _ in ps]
+    for p in ps:
+        p.join(10)
+    assert all(ok for ok, _ in results), [why for ok, why in results if not ok]
+
+
+def test_ctrl_c_during_a_snapshot_does_not_end_undo(ws: Path, tmp_path: Path) -> None:
+    """The terminal sends Ctrl-C to every program in the foreground. git is slowed down here, as on a large project."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time as clock
+    slow = tmp_path / "bin"
+    slow.mkdir()
+    (slow / "git").write_text(f"#!/bin/sh\ncase \"$*\" in *' add '*) sleep 1;; esac\nexec {shutil.which('git')} \"$@\"\n")
+    (slow / "git").chmod(0o755)
+    code = ("import signal, sys; from pathlib import Path; from agent_harness.checkpoints import Checkpoints\n"
+            "signal.signal(signal.SIGINT, lambda *a: None)      # as the command line does: a pause\n"
+            f"cp = Checkpoints(Path({str(ws)!r}), Path({str(ws)!r}) / '.harness' / 'runs' / 'r1'); print('ready', flush=True)\n"
+            "print(cp.snapshot('start') is not None, cp.reason)")
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, start_new_session=True,
+                         env={**os.environ, "PATH": f"{slow}{os.pathsep}{os.environ['PATH']}"})
+    assert p.stdout is not None and p.stdout.readline() == "ready\n"
+    clock.sleep(0.5)
+    os.killpg(p.pid, signal.SIGINT)
+    assert p.communicate(timeout=30)[0].startswith("True")
+
+
+def test_a_lock_left_by_a_kill_during_a_snapshot_does_not_end_undo(ws: Path) -> None:
+    a = _stopped(ws, "echo n > one.txt")
+    (a.run_dir / "shadow.index.lock").write_text("")
+
+    def step(_: object) -> Reply:
+        (a.run_dir / "shadow.index.lock").write_text("")               # and once more, while the run goes on
+        return calls(call("shell", command="echo n > two.txt"))
+
+    r = Agent.resume(FakeModel([step, "Done"]), a.run_dir, max_turns=5).resume_run()
+    assert r.changes is not None and [c["path"] for c in r.changes] == ["one.txt", "two.txt"]
