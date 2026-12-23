@@ -211,6 +211,15 @@ class TerminalView:
             self._say(label, f"📚 No lesson written: {row.get('reason', '')}", "dim")
         elif name == "lesson_refused":
             self._say(label, f"📚 A proposed lesson was not kept: {row.get('reason', '')}", "dim")
+        elif name == "lesson_failed" and row.get("kind") != "check_then_fixed":   # a correction that was lost, or a store that is damaged
+            self._say(label, f"📚 No lesson written: {row.get('reason', '')}", "yellow")
+        elif name == "lesson_confirmed":
+            self._say(label, f"📚 Known already, so not written again: lesson {row.get('id')}", "dim")
+        elif name == "lessons_unavailable":
+            self._say(label, f"📚 Lessons are off for this run: {row.get('reason', '')}", "yellow")
+        elif name == "lessons_switched_off":
+            self._say(label, f"📚 Runs with these lessons kept failing, so they are not used any more: {', '.join(row.get('ids') or [])}. "
+                      f"To use one again: harness lessons approve ID --dir {shlex.quote(str(row.get('dir')))}", "yellow")
         elif name == "paused":
             self._say(label, "⏸  Paused. Press Enter to continue, type a message and press Enter, or type /stop.", "yellow")
         elif name == "resumed_by_person":

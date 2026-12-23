@@ -306,7 +306,9 @@ class Agent:
         store = found
         try:
             outcome = "done" if status == DONE else "failed" if status in (CHECK_FAILED, STUCK, TURN_LIMIT, TOKEN_LIMIT) else "other"
-            store.record_run(self.run_dir.name, self.mode.name, list(self._lessons_used), outcome)
+            off = store.record_run(self.run_dir.name, self.mode.name, list(self._lessons_used), outcome)
+            if off:
+                self.transcript.event("lessons_switched_off", ids=off, dir=str(self.ctx.workspace.root))
         except OSError as e:
             self.transcript.event("lessons_unavailable", reason=str(e))
             return
@@ -375,7 +377,7 @@ class Agent:
         try:
             reply = _Counted(self).complete(WRITER_SYSTEM, [Message("user", prompt)], [])
         except ModelError as e:
-            self.transcript.event("lesson_failed", reason=str(e))
+            self.transcript.event("lesson_failed", kind=ev["kind"], reason=str(e))
             return
         text = " ".join(reply.text.split())
         if not text or text.upper().startswith("NONE"):

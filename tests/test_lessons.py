@@ -3,6 +3,7 @@ used only when they fit, and retired when they seem to do harm."""
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,7 +14,9 @@ import pytest
 from agent_harness import Agent, Config, FakeModel, Message, Reply, call, calls
 from agent_harness.lessons import LessonStore, redact, refuse_reason, store_for
 from agent_harness.loop import DONE
+from agent_harness.model import ModelError
 from agent_harness.tools.shell import sandbox_kind
+from agent_harness.ui.terminal import TerminalView
 
 WRITER = "You write one short lesson"
 
@@ -951,3 +954,44 @@ def test_passwords_as_people_write_them_are_removed_and_ordinary_text_stays() ->
     assert "hunter2" not in redact("\n".join(raw)) and redact("\n".join(raw)).count("[REDACTED]") == len(raw)
     plain = "PASS: test_fee, TESTS_PASSED = 12, the password is required, http://localhost:80/a@b, --password-file x"
     assert redact(plain) == plain
+
+
+def screen(ws: Path, model: Model, **config: Any) -> str:
+    """What a person sees of one run in the terminal."""
+    out = io.StringIO()
+    Agent(model, ws, Config(**config), listeners=[TerminalView(out, color=False)]).run("Where is parse_config?")
+    return out.getvalue()
+
+
+def test_the_person_is_told_when_failed_runs_switch_lessons_off(ws: Path) -> None:
+    store = store_for(ws)
+    store.add({"mode": "explore", "text": "parse_config lives in src/app.py.", "kind": "person", "trust": "person", "evidence": {}})
+    store.add({"mode": "code", "text": "B", "kind": "person", "trust": "person", "evidence": {}, "from_lessons": ["L1"]})   # goes to review
+    seen = [screen(ws, Model(["No reference."] * 2), check_rounds=1) for _ in range(3)]
+    assert "not used any more" not in seen[1] and "not used any more: L1, L2." in seen[2]
+
+
+def test_a_correction_that_was_lost_is_told_and_a_lesson_from_a_check_is_not(ws: Path) -> None:
+    class NoWriter(Model):
+        def complete(self, system: str, messages: Sequence[Message], tools: Sequence[dict[str, Any]]) -> Reply:
+            if system.startswith(WRITER):
+                raise ModelError("rate limit")
+            return super().complete(system, messages, tools)
+
+    assert "No lesson written" not in screen(ws, NoWriter(explore_fix(ws)))
+    box: list[Agent] = []
+
+    def first(_: object) -> Reply:
+        box[0].steer("Message from the person: config paths are relative to src/.")
+        return calls(call("list"))
+
+    out = io.StringIO()
+    box.append(Agent(NoWriter([first, "It is at src/app.py:4."]), ws, Config(), listeners=[TerminalView(out, color=False)]))
+    box[0].run("q")
+    assert "No lesson written: rate limit" in out.getvalue()
+
+
+def test_lessons_that_are_known_already_or_off_are_told(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert [("Known already" in screen(ws, Model(explore_fix(ws)))) for _ in range(2)] == [False, True]
+    monkeypatch.setenv("HARNESS_HOME", str(ws / ".h"))
+    assert "Lessons are off for this run" in screen(ws, Model(["It is at src/app.py:4."]))

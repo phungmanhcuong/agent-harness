@@ -108,8 +108,9 @@ same filter. Evidence from check output never reaches the prompt. You see `📚 
   with its last result; a run stopped by you does not count.
 - **Doubtful.** Once at least 3 runs have used a lesson, it becomes `doubtful` (and is no longer used) when the last
   3 runs that used it all failed, or when the runs that used it failed 34 percentage points more often than runs of
-  the same mode without it (and at least 2 of them failed). Approving it again starts its own count afresh.
-- **Review.** When a lesson is retired or becomes doubtful, every lesson written in a run that used it goes to
+  the same mode without it (and at least 2 of them failed). The end of that run says so. Approving it again starts its own
+  count afresh.
+- **Review.** When a lesson is retired, deleted or becomes doubtful, every lesson written in a run that used it goes to
   `review`, all the way down, because it may have copied the mistake.
 - **Deleting** removes the text and evidence but keeps the id, so a later lesson never inherits its counts.
 - A line of the file that cannot be read (after an edit by hand, say) is skipped and kept, so you can repair it.

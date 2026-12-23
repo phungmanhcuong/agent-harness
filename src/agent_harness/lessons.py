@@ -447,15 +447,15 @@ class LessonStore:
         # A run whose last result is "other" (stopped, a model error) is not counted, even if an earlier part failed.
         return [r for r in latest.values() if r["outcome"] != "other"]
 
-    def record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
+    def record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> list[str]:
         """outcome: done, failed, or other (stopped, model error: not counted, and an earlier result of the same run
-        no longer counts either)."""
+        no longer counts either). Returns the lessons that are not used any more because of it."""
         if outcome not in ("done", "failed", "other"):
-            return
+            return []
         with self._locked():
-            self._record_run(run, mode, shown, outcome)
+            return self._record_run(run, mode, shown, outcome)
 
-    def _record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> None:
+    def _record_run(self, run: str, mode: str, shown: list[str], outcome: str) -> list[str]:
         self.runs_path.parent.mkdir(parents=True, exist_ok=True)
         with self.runs_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"run": run, "mode": mode, "shown": shown, "outcome": outcome, "at": time.time()}) + "\n")
@@ -469,8 +469,10 @@ class LessonStore:
             x["done"] = sum(r["outcome"] == "done" for r in with_it)
             x["failed"] = sum(r["outcome"] == "failed" for r in with_it)
         self._save(rows)
+        used = [x["id"] for x in rows if x.get("status") in ("new", "approved")]
         for lid in self._doubtful(rows, runs):
             self._set_status(lid, "doubtful")
+        return [x["id"] for x in self.all() if x["id"] in used and x["status"] in ("doubtful", "review")]
 
     @staticmethod
     def _doubtful(rows: list[dict[str, Any]], runs: list[dict[str, Any]]) -> list[str]:
