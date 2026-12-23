@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_harness import Agent, Config, FakeModel, call, calls
+from agent_harness import Agent, Config, FakeModel, Reply, call, calls
 from agent_harness.checkpoints import Checkpoints, store_dir, undo
 from agent_harness.cli import main
 from agent_harness.tools.shell import sandbox_kind
@@ -541,3 +541,59 @@ def test_the_summary_gives_the_real_reason_for_missing_snapshots(ws: Path, tmp_p
     monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "script.json" / "home"))   # git is there and the project is small, but no folder can be made here
     assert main(["code", "q", "--dir", str(ws), "--no-lessons", "--model", f"fake:{tmp_path / 'script.json'}"]) == 0
     assert "Not a directory" in capsys.readouterr().err.split("no snapshots: ")[1]
+
+
+# -- undo takes back the run's own work, never someone else's ---------------------------------------------------------------
+
+MINE = "# Demo\n\nMy own paragraph.\n"
+
+
+def _stopped(ws: Path, command: str) -> Agent:
+    """A code run that stopped at its turn limit after one command."""
+    a = Agent(FakeModel([calls(call("shell", command=command))]), ws, Config(mode="code", unsafe_shell=True, max_turns=1))
+    a.run("q")
+    return a
+
+
+def test_undo_leaves_what_the_person_did_between_a_stop_and_a_resume(ws: Path) -> None:
+    a = _stopped(ws, "echo n > made.txt")
+    (ws / "README.md").write_text(MINE)
+    (ws / "src" / "app.py").unlink()
+    r = Agent.resume(FakeModel([calls(call("shell", command="echo n > made2.txt")), "Done"]), a.run_dir, max_turns=5).resume_run()
+    assert r.changes is not None and [c["path"] for c in r.changes] == ["made.txt", "made2.txt"]
+    said = undo(a.run_dir)
+    assert (ws / "README.md").read_text() == MINE and not (ws / "src" / "app.py").exists() and "Left alone" in said
+    assert not (ws / "made.txt").exists() and not (ws / "made2.txt").exists()
+
+
+def test_undo_leaves_what_someone_else_saved_while_the_run_was_going(ws: Path) -> None:
+    """The person saves a file while the model thinks, another run works meanwhile. The files of the check are the run's."""
+    other = Agent(FakeModel([calls(call("shell", command="echo n > other.txt")), "Done"]), ws, Config(mode="code", unsafe_shell=True))
+
+    def thinking(_: object) -> Reply:
+        assert other.run("q").status == "done"
+        return calls(call("shell", command="echo n > made.txt"))
+
+    def answering(_: object) -> str:
+        (ws / "README.md").write_text(MINE)
+        return "Done"
+
+    a = Agent(FakeModel([thinking, answering]), ws, Config(mode="code", unsafe_shell=True, check="echo n > checked.txt"))
+    assert a.run("q").status == "done"
+    undo(a.run_dir)
+    assert (ws / "other.txt").exists() and (ws / "README.md").read_text() == MINE
+    assert not (ws / "made.txt").exists() and not (ws / "checked.txt").exists()
+
+
+@pytest.mark.parametrize("first, second", [("echo run >> README.md", "true"), ("true", "echo run >> README.md")])
+def test_undo_refuses_a_file_that_the_run_and_someone_else_changed(ws: Path, first: str, second: str) -> None:
+    before = (ws / "README.md").read_text()
+    a = _stopped(ws, first)
+    with (ws / "README.md").open("a") as f:
+        f.write("mine\n")
+    Agent.resume(FakeModel([calls(call("shell", command=second)), "Done"]), a.run_dir, max_turns=5).resume_run()
+    with pytest.raises(ValueError, match=r"someone else changed these files too .*README\.md"):
+        undo(a.run_dir)
+    assert "mine" in (ws / "README.md").read_text()
+    undo(a.run_dir, force=True)
+    assert (ws / "README.md").read_text() == before

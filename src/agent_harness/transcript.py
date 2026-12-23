@@ -88,6 +88,8 @@ class Loaded:
     failure_commit: str | None = None                           # the snapshot at the first failed check
     fix_paths: list[str] = field(default_factory=list)          # files edited after the first failed check        # the highest question number asked so far (q1, q2, ...), so a resumed run goes on from it
     checkpoints: list[str] = field(default_factory=list)
+    outside: set[str] = field(default_factory=set)   # of these, the ones that show what changed while no step of the run was working
+    working: bool = False   # cut off while a step or the end check could be changing files
     checkpoints_stopped: str = ""   # why snapshots stopped after the first one, if they did: later changes are not known
     undone: bool = False
 
@@ -181,6 +183,14 @@ def load(path: Path) -> Loaded:
                 out.end = row
             if kind == "event" and row.get("name") == "checkpoint" and isinstance(row.get("commit"), str):
                 out.checkpoints.append(row["commit"])
+                if row.get("own") is False:
+                    out.outside.add(row["commit"])
+            if ((kind == "event" and (row.get("name") == "approval" or (row.get("name") == "tool_start" and row.get("tool") in ("edit", "write", "shell", "check"))))
+                    or (kind == "message" and row["message"].get("role") == "assistant" and not row["message"].get("tool_calls"))):
+                out.working = True
+            elif ((kind == "event" and row.get("name") == "checkpoint" and row.get("own") is not False)
+                  or (kind == "message" and row["message"].get("role") == "user")):   # the model is asked again: the step or the end check is over
+                out.working = False
             if kind == "event" and row.get("name") in ("check_failed", "self_check_failed") and out.failure_commit is None:
                 out.failure_commit = out.checkpoints[-1] if out.checkpoints else None
                 failed_yet = True

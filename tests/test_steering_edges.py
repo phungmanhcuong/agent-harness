@@ -482,9 +482,11 @@ def test_a_resumed_run_keeps_snapshots_off_when_they_stopped(ws: Path, monkeypat
 
 
 def test_a_resumed_run_sees_changes_made_after_its_last_snapshot(ws: Path) -> None:
-    a = Agent(FakeModel([calls(call("list"))]), ws, Config(mode="code", max_turns=1))
+    a = Agent(FakeModel([calls(call("write", path="new.txt", content="x\n"))]), ws, Config(mode="code", max_turns=1))
     a.run("q")
-    (ws / "late.txt").write_text("written after the last snapshot, before the process died\n")
+    record = a.run_dir / "transcript.jsonl"
+    record.write_text(record.read_text().partition('"tool_end"')[0].rpartition("\n")[0] + "\n")   # killed during the call
+    (ws / "late.txt").write_text("written by the call before the process died\n")
     b = Agent.resume(FakeModel(["Done"]), a.run_dir)
     r = b.resume_run()
     assert r.changes is not None and "late.txt" in [c["path"] for c in r.changes]

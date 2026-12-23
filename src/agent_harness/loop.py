@@ -212,6 +212,7 @@ class Agent:
         self._compact_floor = 0     # the size right after the last compaction
         self._repeats: dict[str, int] = {}
         self._changing: set[str] = set()     # the calls that changed a file so far, each one once
+        self._acting = False                 # the step in progress can change files
         self._tried: set[str] = set()        # every edit and command so far, each one once: a snapshot does not see every change
 
     # -- public -----------------------------------------------------------------------------
@@ -412,6 +413,8 @@ class Agent:
         with self._lock:
             self._questions += 1
             qid = f"q{self._questions}"
+        if self._acting:
+            self._snapshot_files("before the question")   # what the person saves while the question is open is not the run's work
         since = time.time()   # answers count from just before the question is shown: one given while it is drawn is not lost
         self.transcript.event("question", id=qid, question=question)   # shown first ...
         self.pending = {"id": qid, "kind": "question", "shown_at": time.time()}   # ... then open for an answer
@@ -428,6 +431,8 @@ class Agent:
             self.pending = None
         text = " ".join(str(answer.get("answer", "")).split())[:2000]
         self.transcript.event("answered", id=qid, answer=text)
+        if self._acting:
+            self._snapshot_files("after the answer", own=False)
         return f"The person answered: {text}" if text else "The person gave no answer. Decide yourself and say what you assumed."
 
     def run(self, task: str) -> Result:
@@ -507,6 +512,7 @@ class Agent:
                 pass
         if agent.checkpoints is not None and loaded.checkpoints:
             agent.checkpoints.start, agent.checkpoints.last = loaded.checkpoints[0], loaded.checkpoints[-1]
+            agent.checkpoints.taken, agent.checkpoints.outside = loaded.checkpoints, loaded.outside
         agent._resumed_at = time.time()
         if agent.inbox is not None:
             agent.inbox.offset = loaded.inbox_offset
@@ -566,7 +572,8 @@ class Agent:
                     self._add(Message("tool", "ERROR: the run was interrupted before this call finished. It may have run partly. Check the state before repeating it.",
                                       tool_call_id=c.id, tool_name=c.name, is_error=True))
         self.transcript.event("resumed")
-        self._snapshot_files("resumed")   # changes made after the last snapshot, before the run was cut, are seen too
+        # What changed since the run ended is not its work. If it was cut off, its last step may have changed files: they count as its own.
+        self._snapshot_files("resumed", own=self._finished is None)
         self._add(Message("user", "The run was interrupted and has now resumed. Files read earlier must be read again before they are changed. Continue the task."))
         return self._loop()
 
@@ -618,7 +625,12 @@ class Agent:
                     continue  # a message arrived while the model was answering: it is not done yet
                 if self.ctx.cancel.is_set() and not self._pause_requested.is_set():
                     self.ctx.cancel.clear()   # a cancel meant for an earlier command must not stop the check
+                checks = self.mode.name == "code" and bool(self.config.check)
+                if checks:
+                    self._snapshot_files("before the end check", own=False)
                 problems = self._end_check(answer)
+                if checks:
+                    self._snapshot_files("after the end check")   # a check that formats or generates files changes the project
                 if self.ctx.cancel.is_set():
                     # The person cancelled the check (Ctrl-C): its result is not a verdict on the work, and no round is used.
                     self._read_inbox()
@@ -628,8 +640,6 @@ class Agent:
                     self._wait_while_paused()
                     self.ctx.cancel.clear()
                     continue   # the model is asked again, and the check runs again
-                if self.mode.name == "code" and self.config.check:
-                    self._snapshot_files("after the end check")   # a check that formats or generates files changes the project
                 self._read_inbox()
                 if self._steer:
                     continue  # a message arrived while the check ran
@@ -650,6 +660,12 @@ class Agent:
             found = []
             acting = {json.dumps([tc.name, tc.args], sort_keys=True, default=str): tc.name for tc in calls
                       if tc.name in self.tools and self.tools[tc.name].kind in (WRITE, SHELL, CHECK)}
+            self._acting = bool(acting)
+            if acting:
+                was = self.checkpoints.files if self.checkpoints else ""
+                self._snapshot_files(f"before step {self.usage.model_calls}", own=False)
+                if self.checkpoints and self.checkpoints.files != was:
+                    self._changing.add(self.checkpoints.files)   # someone else changed the project: what comes now is news
             before = self.checkpoints.files if self.checkpoints else ""
             worst = 0
             for tc, m in zip(calls, self._run_tools(calls), strict=True):
@@ -674,8 +690,7 @@ class Agent:
                     # Without the result: a test command that also writes a log counts once, however its output differs.
                     self._changing |= acting.keys()
             if self._check_failures:   # files edited in a step after a failed check: candidates for the fix
-                self._fix_paths |= {_rel(str(tc.args.get("path", ""))) for tc, m in zip(calls, results, strict=True)
-                                    if tc.name in self.tools and self.tools[tc.name].kind == WRITE and not m.is_error}
+                self._fix_paths |= wrote
             self._note_self_checks(calls, results)
             self._read_inbox()
             self._wait_while_paused()
@@ -699,7 +714,7 @@ class Agent:
         # Only a full list is given as the list of changes: if snapshots stopped during the run, later changes are not known.
         if self.checkpoints is not None and self.checkpoints.ok and self.checkpoints.start and self.checkpoints.last:
             try:
-                self.result_changes = self.checkpoints.changes(self.checkpoints.start, self.checkpoints.last)
+                self.result_changes = self.checkpoints.run_changes(self.checkpoints.taken, self.checkpoints.outside)[0]
                 self.result_repositories = self.checkpoints.repositories(self.checkpoints.last)
                 self.transcript.event("changes", files=self.result_changes, repositories=self.result_repositories)
                 ignored = self.checkpoints.ignored_changes()
@@ -883,15 +898,16 @@ class Agent:
 
     # -- tools ------------------------------------------------------------------------------
 
-    def _snapshot_files(self, label: str) -> None:
+    def _snapshot_files(self, label: str, own: bool = True) -> None:
+        """Store the project's files. own=False: no step was working since the last snapshot, so what changed is not the run's work."""
         cp = self.checkpoints
         if cp is None or not cp.ok:
             return
-        commit = cp.snapshot(label)
-        if commit:
-            self.transcript.event("checkpoint", label=label, commit=commit)
-        else:
+        last, commit = cp.last, cp.snapshot(label, own)
+        if commit is None:
             self.transcript.event("checkpoints_off", reason=cp.reason)
+        elif commit != last:
+            self.transcript.event("checkpoint", label=label, commit=commit, own=own)
 
     def _take_answer(self, qid: str, since: float) -> dict[str, Any] | None:
         """The first answer to this question that was posted after it was asked (inbox times are rounded to the
@@ -999,6 +1015,7 @@ class Agent:
         digest = hashlib.sha256(json.dumps([tc.name, tc.args], sort_keys=True, default=str).encode()).hexdigest()[:16]
         answer: dict[str, Any] | None
         shown = preview(self.ctx, kind, tc.args)
+        self._snapshot_files("before the question")   # what the person saves while the question is open is not the run's work
         since = time.time()   # answers count from just before the question is shown: one given while it is drawn is not lost
         self.transcript.event("approval_needed", id=tc.id, kind=kind, tool=tc.name, shown=shown, digest=digest)   # shown first ...
         self.pending = {"id": tc.id, "kind": kind, "shown_at": time.time()}   # ... then open for an answer
@@ -1017,6 +1034,7 @@ class Agent:
         self.ctx.cancel.clear()   # a Ctrl-C while the question was open is a pause: it must not kill the command approved after it
         choice, reason = str(answer.get("answer", "")), " ".join(str(answer.get("reason") or "").split())[:500]
         self.transcript.event("approval", id=tc.id, answer=choice, reason=reason)
+        self._snapshot_files("after the answer", own=False)
         if choice == "yes":
             return None
         if choice == "all" and kind != "command":

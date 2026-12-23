@@ -94,11 +94,13 @@ edit, new file and command, and shows what will happen:
 
 ## 5. Undo
 
-- A code run takes snapshots of the project before it starts and after every step that could change files, in a
-  hidden git repository kept outside the project. They see changes made by shell commands too.
+- A code run takes snapshots of the project before it starts, and before and after every step that could change files,
+  in a hidden git repository kept outside the project. They see changes made by shell commands too. What changed between
+  two steps (you saved a file, another run worked) is not the run's: it is neither listed nor undone. What changes while
+  a command of the run is working counts as the run's.
 - The end of the run lists every change: `Changed: shop/cart.py (+1 −1), made.txt (new, +1)`.
-- `harness undo RUN_DIR` puts everything back. It refuses (unless `--force`) when a file was changed again after the
-  run, when putting a file back would delete something that is not the run's, or when snapshots stopped during the
+- `harness undo RUN_DIR` puts everything back. It refuses (unless `--force`) when someone else changed one of the run's
+  files too, between its steps or after it, when the run was cut off before its end, when putting a file back would delete something that is not the run's, or when snapshots stopped during the
   run. It never follows a link out of the project, and never runs if the snapshot store would be inside the project.
 - Not covered, and said so at the end of the run (the first 8 by name): files that git ignores, such as `.env` or a
   package in `node_modules/`, also when a command changed them, and files inside another repository in the project.

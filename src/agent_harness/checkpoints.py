@@ -1,7 +1,8 @@
 """Snapshots of the project during a code run, so a person can see every change and undo the run.
 
-A hidden git repository (the way Cline does it) records the project's files before the run and after every step
-that could change them. It sees changes made by shell commands too, not only by the edit and write tools.
+A hidden git repository records the project's files before the run, and before and after every step that could change
+them. It sees changes made by shell commands too, not only by the edit and write tools. What changed between two steps
+was not the run (you, or another run in the same project): undo leaves it alone.
 
 The hidden repository is kept outside the project, in HARNESS_HOME (by default ~/.local/share/agent-harness), under
 snapshots/. It must not live in the project: a cloned project could ship one with git settings that run a program
@@ -80,6 +81,8 @@ class Checkpoints:
             self.ok, self.reason = False, f"the snapshot store would be inside the project ({store})"
         self.start: str | None = None
         self.last: str | None = None
+        self.taken: list[str] = []        # every snapshot of the run, and of these the ones that show what changed while no step was working
+        self.outside: set[str] = set()
         self.files = ""   # git's id of the project's content at the last snapshot: the same files give the same id
         self.seeded = False
         self.begun = time.time()
@@ -164,12 +167,15 @@ class Checkpoints:
             self._add(target)
         return self._git("write-tree", index=target).strip()
 
-    def snapshot(self, label: str) -> str | None:
-        """Store the project as it is now. None (and snapshots stop for this run) if that is not possible."""
+    def snapshot(self, label: str, own: bool = True) -> str | None:
+        """Store the project as it is now. None (and snapshots stop for this run) if that is not possible. own=False: no step of
+        the run was working since the last snapshot; if nothing changed, that one is given back."""
         if not self.ok:
             return None
         try:
             tree = self.tree()
+            if not own and tree == self.files:
+                return self.last
             commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
             # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
             fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
@@ -182,6 +188,9 @@ class Checkpoints:
         if self.start is None:
             self.start = commit
         self.last, self.files = commit, tree
+        self.taken.append(commit)
+        if not own:
+            self.outside.add(commit)
         return commit
 
     def _forget_ignored(self, index: Path) -> None:
@@ -214,6 +223,22 @@ class Checkpoints:
             out.append({"path": path, "status": status.get(path, "modified"),
                         "added": None if added == "-" else int(added), "removed": None if removed == "-" else int(removed)})
         return sorted(out, key=lambda c: c["path"])
+
+    def run_changes(self, taken: list[str], outside: set[str]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+        """(what the run changed, which of these files someone else changed too, the files that only someone else changed)."""
+        before = dict(zip(taken[1:], taken, strict=False))
+        runs: set[str] = set()
+        others: set[str] = set()
+        now = runs
+        data = "".join(f"{b} {a}\n" for b, a in before.items()).encode()
+        for part in self._git("diff-tree", "--stdin", "-r", "--no-renames", "--name-only", "-z", data=data).split("\0"):
+            if part in before:
+                now = others if part in outside else runs
+            elif part:
+                now.add(part)
+        changes = self.changes(taken[0], taken[-1])
+        paths = [c["path"] for c in changes]
+        return [c for c in changes if c["path"] in runs], [p for p in paths if p in runs & others], [p for p in paths if p not in runs]
 
     def ignored_changes(self) -> list[str]:
         """Files changed since this run (or its resume) began that no snapshot covers, because git ignores them: .env, a package
@@ -328,7 +353,10 @@ def _undo(run_dir: Path, force: bool) -> str:
         else:
             index.unlink()
         start, last = loaded.checkpoints[0], loaded.checkpoints[-1]
-        touched = cp.changes(start, last)
+        touched, both, foreign = cp.run_changes(loaded.checkpoints, loaded.outside)
+        if both and not force:
+            raise ValueError(f"someone else changed these files too while the run was not working on them: {', '.join(both)}. Nothing was undone. "
+                             "Use --force to put them back as they were before the run (the other changes to them are lost).")
         later = set(cp.changed_paths(last, cp.tree(index), index=index))
         clash = sorted({c["path"] for c in touched for path in later if _overlaps(c["path"], path)})
         if clash and not force:
@@ -356,7 +384,8 @@ def _undo(run_dir: Path, force: bool) -> str:
             cp._git("checkout", start, "--pathspec-from-file=-", "--pathspec-file-nul", data="\0".join(back).encode(), index=index)
     finally:
         index.unlink(missing_ok=True)
-    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped + left, forced=force)
+    Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped + left + foreign, forced=force)
     note = f" Left alone, because a folder on the way is now a link: {', '.join(skipped)}." if skipped else ""
     note += f" Left alone, because they are separate repositories: {', '.join(left)}." if left else ""
+    note += f" Left alone, because the run did not change them: {', '.join(foreign)}." if foreign else ""
     return f"{len(done)} files put back as they were before the run: {describe(done)}.{note}"
