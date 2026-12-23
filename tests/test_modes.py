@@ -134,6 +134,29 @@ def test_a_sentence_copied_as_a_reader_sees_it_can_be_quoted(ws: Path, site: str
     assert (r.status, r.problems) == (DONE, [])
 
 
+def checked(ws: Path, site: str, page: str, text: str) -> tuple[str, list[str]]:
+    """The status and the findings of a run that fetched this page and wrote this report (SITE stands for the page's address)."""
+    conftest.PAGES["/paper"] = (200, "text/html; charset=utf-8", page, {})
+    a, _ = research(ws, [calls(call("web_fetch", url=site + "/paper")), calls(call("write", path="out/report.md", content=text.replace("SITE", site + "/paper"))),
+                         *["Done."] * 4])
+    r = a.run("q")
+    return r.status, r.problems
+
+
+LIMIT = "The measured limit is 42 requests per second."
+
+
+@pytest.mark.parametrize("invented", ['> "It was raised to 99 in the year 2024."', '\n> "It was raised to 99 in the year 2024." [1]\n\n[1]: SITE', '\n- > "It was raised to 99 in the year 2024." (SITE)'],
+                         ids=["next line, no source", "footnote", "list item"])
+def test_an_invented_quote_does_not_pass_beside_a_true_one(ws: Path, site: str, invented: str) -> None:
+    status, problems = checked(ws, site, f"<p>{LIMIT}</p>", f'> "{LIMIT}" (SITE)\n{invented}\n')
+    assert status == CHECK_FAILED and "raised to 99" in problems[0]
+
+
+def test_a_quote_in_a_list_item_is_read(ws: Path, site: str) -> None:
+    assert checked(ws, site, f"<p>{LIMIT}</p>", f'- > "{LIMIT}" (SITE)\n') == (DONE, [])
+
+
 def test_a_page_full_of_broken_link_marks_does_not_hold_the_quote_check() -> None:
     started = time.monotonic()
     assert fold("<https://" * 10_000).startswith("<https://<https://")   # a page can be 20 times as long, and the time grew with the square

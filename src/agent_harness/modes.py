@@ -36,7 +36,7 @@ RESEARCH = """Mode: research. You answer a question from sources and write a rep
 - Plan the sub-questions first. Search, then fetch the pages that matter. A search result is not a source until it is fetched.
 - Prefer primary sources (the paper, the documentation, the code, the data) over pages that talk about them.
 - Write the report to {report} with the write tool. Every claim in it carries the URL of a page you fetched in this run, next to the claim.
-- For every source, the report has at least one quote line that shows where the claim comes from: > "a full sentence copied word for word from the fetched page" (URL)
+- For every source, the report has at least one quote line that shows where the claim comes from: > "a full sentence copied word for word from the fetched page" (URL). Every quote names its source like this; use > for nothing else.
 - The harness checks that every URL in the report was fetched and that every quote is really on its page. It cannot check that you read the quote correctly: that is your job.
 - Separate what the sources say from what you conclude. List what is still unknown.
 - Your final answer is a short summary of the report."""
@@ -258,6 +258,9 @@ def fold(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+_QUOTE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)*>")   # a quote line, also as the start of a list item
+
+
 def split_report(report: str) -> tuple[list[str], list[list[str]]]:
     """(lines outside quotes, quote blocks). A quote block is one or more lines in a row that start
     with '>'; a line that ends with its source closes the block, so two quotes in a row are two blocks.
@@ -266,8 +269,9 @@ def split_report(report: str) -> tuple[list[str], list[list[str]]]:
     blocks: list[list[str]] = []
     open_block = False
     for line in report.splitlines():
-        if line.lstrip().startswith(">"):
-            body = line.lstrip().lstrip(">").strip()
+        m = _QUOTE.match(line)
+        if m:
+            body = line[m.end():].lstrip(">").strip()
             if not open_block:
                 blocks.append([])
                 open_block = True
@@ -306,7 +310,7 @@ def quotes(report: str) -> list[tuple[str, str]]:
             if cut != -1:
                 # Words after the source are part of what is checked: nothing may ride along unverified.
                 text = text[:cut] + " " + text[cut + len(source):]
-        out.append((fold(text).strip(" \"'()[]<>-:;,."), source))
+        out.append((fold(text).strip(" \"'()[]<>-:;,.\u00ab\u00bb\u300c\u300d"), source))
     return out
 
 
@@ -334,6 +338,8 @@ def _research_check(ctx: Context, answer: str) -> list[str]:
     said = [u for line in without_code_blocks(answer).splitlines() for u in urls(without_code_spans(line))]
     problems += [f"In your answer but never fetched in this run: {u} (fetch it, or leave it out; put it in backticks if you only say that it was not read)"
                  for u in dict.fromkeys(said) if norm_url(u) not in ctx.fetched and u not in cited]
+    problems += [f'A quote without a source cannot be checked: {" ".join(b)[:200]} (end it with the URL of its page, or take away the ">" if it is no quote; write "more than" for a number)'
+                 for b in blocks if b and not urls(without_code_spans(" ".join(b)))]
     backed: set[str] = set()
     flagged: set[str] = set()
     for quote, url in pairs:
