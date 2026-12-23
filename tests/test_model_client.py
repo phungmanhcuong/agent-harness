@@ -55,3 +55,9 @@ def test_the_conversation_is_sent_word_for_word(ws: Path, client: Callable[..., 
     options = client(lambda n, prompt: [turn(1000), result(GOOD)])
     assert Agent(ClaudeSDKModel(), ws, Config()).run("q").status == "done"
     assert options[0].verbatim_prompts is True
+
+
+@pytest.mark.parametrize("status, tries", [(400, 1), (401, 1), (429, 3), (529, 3), (None, 3)])
+def test_a_request_the_api_refuses_is_not_repeated(ws: Path, client: Callable[..., list[Any]], status: int | None, tries: int) -> None:
+    seen = client(lambda n, prompt: [result(is_error=True, result="API Error", api_error_status=status)])
+    assert Agent(ClaudeSDKModel(), ws, Config()).run("q").status == "model_error" and len(seen) == tries

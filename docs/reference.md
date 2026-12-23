@@ -150,7 +150,7 @@ characters and the file's name.
 | `max_tokens` | 3,000,000 | As `--max-tokens` |
 | `window` | 150,000 | Tokens the conversation may use. At 80% of it, old tool results are left out; if that is not enough, older turns are summarised. |
 | `check_rounds` | 3 | How often a failed end check sends the model back |
-| `model_retries` | 2 | Extra tries after a failed model call |
+| `model_retries` | 2 | Extra tries after a failed model call, 2, 8, 32 and then 60 seconds after the one before |
 | `parallel` | 4 | Tool calls of one turn run at the same time when all of them only read |
 | `sub_turns` | 20 | Turn limit of each sub-agent |
 | `same_call_limit` | 5 | The same call with the same result this many times, with no new change to a file in between, ends the run as `stuck` |

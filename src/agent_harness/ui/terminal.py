@@ -162,7 +162,8 @@ class TerminalView:
             how = "old tool results were left out" if row.get("how") == "results_left_out" else "older steps were summarised"
             self._say(label, f"🗜  The conversation was getting long: {how}.", "dim")
         elif name == "model_error":
-            self._say(label, f"⚠  The model did not answer (try {row.get('attempt', '?')}): {short(str(row.get('error', '')), 160)}", "yellow")
+            self._say(label, f"⚠  The model did not answer (try {row.get('attempt', '?')}): {short(str(row.get('error', '')), 160)}"
+                      + (f" Next try in {row['wait']:.0f} s." if row.get("wait") else ""), "yellow")
         elif name == "resumed":
             pass   # the message that follows says it
         elif name == "approval_needed":

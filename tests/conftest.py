@@ -18,6 +18,11 @@ def _lessons_in_a_temporary_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("HARNESS_HOME", str(tmp_path / "harness-home"))
 
 
+@pytest.fixture(autouse=True)
+def _no_wait_between_tries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agent_harness.loop.RETRY_WAIT", 0.0)
+
+
 @pytest.fixture
 def ws(tmp_path: Path) -> Path:
     root = tmp_path / "ws"

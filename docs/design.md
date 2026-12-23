@@ -72,7 +72,8 @@ task ──► ask the model ──► tool calls? ──yes──► run them �
   and a failed check goes back to the model as a message with the findings, up to 3 times (`check_rounds`). After
   that the run ends with the status `check_failed`, never `done`.
 - **Other ways a run ends:** the turn limit (50), the token limit for the whole run including sub-agents
-  (3,000,000), a model call that fails 3 times, and the same tool call returning the same result 5 times in
+  (3,000,000), a model call that fails 3 times (with 2 and 8 seconds between the tries, in
+  which a stop or a pause counts; a request that the API refuses is not repeated), and the same tool call returning the same result 5 times in
   one run, with or without other calls between (`stuck`; from the third time the model is told). After a call that changed
   a file in a way not tried before the count starts again, so a linter that passes after each of five edits is no loop; an
   edit that is made and taken back again and again still is. mini-swe-agent has no turn limit by default and codex and

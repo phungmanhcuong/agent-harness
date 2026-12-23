@@ -32,6 +32,7 @@ from .ui.preview import preview
 from .workspace import Denied, Workspace
 
 SMALL = 1000   # estimated tokens: below this a conversation says nothing about the token factor
+RETRY_WAIT = 2.0   # seconds before the second try of a failed model call; four times as long before each further one, at most 60
 DONE, CHECK_FAILED, TURN_LIMIT, TOKEN_LIMIT, MODEL_ERROR, STUCK = "done", "check_failed", "turn_limit", "token_limit", "model_error", "stuck"
 STOPPED = "stopped"   # a person asked the run to stop; it can be resumed
 
@@ -555,8 +556,10 @@ class Agent:
                 break
             try:
                 reply = self._ask()
-            except ModelError as e:
-                status, problems = MODEL_ERROR, [str(e)]
+            except ModelError as e:   # a stop while a failed call waited for its next try is a stop, not an error
+                status, problems = STOPPED if self._root()._stop_requested.is_set() else MODEL_ERROR, [str(e)]
+                if status == MODEL_ERROR and self._total_tokens() >= c.max_tokens:
+                    status = TOKEN_LIMIT
                 break
             calls = tuple(ToolCall(f"t{self.usage.model_calls}-{i}", tc.name, tc.args) for i, tc in enumerate(reply.tool_calls))
             self._add(Message("assistant", reply.text, calls))
@@ -714,13 +717,16 @@ class Agent:
 
     def _ask(self) -> Reply:
         specs = [t.spec() for t in self.tools.values()]
-        error: ModelError | None = None
         for attempt in range(self.config.model_retries + 1):
             try:
                 reply = self.model.complete(self.system(), list(self.messages), specs)
-            except ModelError as e:
-                error = e
-                self.transcript.event("model_error", attempt=attempt + 1, error=str(e))
+            except ModelError as e:   # a limit or an overload needs a moment
+                last = e.final or attempt == self.config.model_retries
+                wait = 0.0 if last else min(60.0, RETRY_WAIT * 4 ** attempt)
+                self.transcript.event("model_error", attempt=attempt + 1, error=str(e), wait=wait)
+                if last or not self._wait(wait):
+                    raise
+                self._drain_steering()   # what the person said during the wait counts for this try
                 continue
             size = context.size(self.messages)
             if not reply.input_tokens and not reply.output_tokens:  # a model that reports no usage
@@ -739,8 +745,21 @@ class Agent:
                 self._answered_by = reply.model
                 self.transcript.event("model_answered", model=reply.model)
             return reply
-        assert error is not None
-        raise error
+        raise AssertionError("unreachable")
+
+    def _wait(self, seconds: float) -> bool:
+        """Wait, and as long as the run is paused. False as soon as the person stopped the run."""
+        until = time.monotonic() + seconds
+        while True:
+            if self.parent is not None:
+                stopped = self._hold_for_sub()
+            else:
+                self._read_inbox()
+                self._wait_while_paused()
+                stopped = self._stop_requested.is_set()
+            if stopped or time.monotonic() >= until:
+                return not stopped
+            time.sleep(0.1)
 
     def _maybe_compact(self) -> None:
         c = self.config

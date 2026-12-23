@@ -10,7 +10,13 @@ from .messages import Message, Reply, ToolCall
 
 
 class ModelError(Exception):
-    """The model call failed (no answer, or an answer that is not a valid reply)."""
+    """The model call failed (no answer, or an answer that is not a valid reply).
+
+    final: the same call would fail again (no client installed, a request the API refuses), so there is no second try."""
+
+    def __init__(self, message: str = "", final: bool = False) -> None:
+        super().__init__(message)
+        self.final = final
 
 
 class Model(Protocol):
@@ -42,7 +48,7 @@ class FakeModel:
         with self._lock:
             self.calls.append((system, list(messages), list(tools)))
             if not self._steps:
-                raise ModelError("FakeModel: the script has no step left")
+                raise ModelError("FakeModel: the script has no step left", final=True)
             step = self._steps[0] if self._repeat_last and len(self._steps) == 1 else self._steps.pop(0)
         if callable(step):
             step = step(messages)
