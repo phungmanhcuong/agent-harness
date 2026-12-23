@@ -931,3 +931,15 @@ def test_the_writer_and_the_list_get_the_end_of_a_long_check_output(ws: Path, fa
     assert Agent(m, ws, Config(mode="code", check="python3 verify.py")).run("Raise the fee.").status == DONE
     assert "the fee must be whole cents" in m.writer_calls[0][0].text
     assert main(["lessons", "list", "--dir", str(ws)]) == 0 and "the fee must be whole cents" in capsys.readouterr().out
+
+
+def test_only_files_that_were_there_can_make_a_lesson_out_of_date(ws: Path) -> None:
+    for text in ("The pages use Next.js and Node.js 22.", "Do not add a setup.py here.", "parse_config lives in src/app.py, not in setup.py."):
+        Agent(Model(explore_fix(ws), lesson=text), ws, Config()).run("Where is parse_config?")
+
+    def usable() -> list[str]:
+        return sorted(x["id"] for x in store_for(ws).select("q", "explore", ws, use_unapproved=True))
+
+    assert usable() == ["L1", "L2", "L3"]          # names of products, and of a file that must not be there
+    (ws / "src" / "app.py").unlink()
+    assert usable() == ["L1", "L2"]

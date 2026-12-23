@@ -89,7 +89,8 @@ is used: harness lessons approve L3`.
 At the start of a run, the harness picks the lessons to show:
 
 - same mode (code, explore, research), and usable (approved, or yours);
-- at least one file it names still exists in the project (a lesson about files that are all gone is out of date);
+- of the files it named when it was written, at least one still exists (a lesson about files that are all gone is out of
+  date);
 - a project with 5 usable lessons or fewer shows them all, best fitting first. A short task and a short lesson share
   too few words to decide: a check without any model found that word overlap missed most lessons that fit;
 - with more than 5, only those whose words fit the task (a TF-IDF score of at least 0.15; file extensions and the

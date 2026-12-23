@@ -199,6 +199,12 @@ def _exists(root: Path, name: str, seen: dict[str, bool]) -> bool:
     return seen[name]
 
 
+def files_in(text: str, root: Path) -> list[str]:
+    """The files a text names that are there now. ("Node.js", or a file that must not be added, is none that can go away.)"""
+    seen: dict[str, bool] = {}
+    return [p for p in paths_in(text) if _exists(root, p, seen)]
+
+
 def _number(lid: object) -> int:
     return int(lid[1:]) if isinstance(lid, str) and lid[:1] == "L" and lid[1:].isdigit() else 0
 
@@ -374,7 +380,7 @@ class LessonStore:
         for x in self.all():
             if not usable(x, mode, use_unapproved):
                 continue
-            named = paths_in(x["text"])
+            named = x.get("files", paths_in(x["text"]))   # the files that were there when it was written (older lessons have no such list)
             if named and not any(_exists(root, p, seen) for p in named):
                 continue   # every file it names is gone: the lesson is probably out of date
             candidates.append(x)

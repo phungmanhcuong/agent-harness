@@ -18,7 +18,7 @@ from typing import Any
 from . import context
 from .checkpoints import CheckpointError, Checkpoints
 from .inbox import Inbox
-from .lessons import USABLE_WITHOUT_APPROVAL, WRITER_SYSTEM, LessonStore, evidence_for_prompt, inside, redact, refuse_reason, store_for, usable
+from .lessons import USABLE_WITHOUT_APPROVAL, WRITER_SYSTEM, LessonStore, evidence_for_prompt, files_in, inside, redact, refuse_reason, store_for, usable
 from .messages import Message, Reply, ToolCall, Usage
 from .model import Model, ModelError
 from .modes import COMMON, MODES, SUB, Mode, looks_like_test, steers_the_check
@@ -392,7 +392,7 @@ class Agent:
             return
         lid = store.add({"mode": self.mode.name, "text": text, "kind": ev["kind"], "trust": ev["trust"],
                          "evidence": {"run": self.run_dir.name, "task": redact(self._task)[:300], "problem": problem, "fix": fix},
-                         "from_lessons": list(self._lessons_used)})
+                         "files": files_in(text, self.ctx.workspace.root), "from_lessons": list(self._lessons_used)})
         self.transcript.event("lesson_learned", id=lid, text=text, trust=ev["trust"], kind=ev["kind"], dir=str(self.ctx.workspace.root))
 
     def ask_person(self, question: str) -> str:
