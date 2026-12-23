@@ -410,6 +410,8 @@ def _download(ctx: Context, url: str) -> tuple[str, str, str, str]:
         title, text = "", body
     else:
         raise ToolError(f"{_short(final)} is {_short(kind, 60)}, not text; it cannot be read by this tool")
+    if not text.strip():
+        raise ToolError(f"{_short(final)} has no text; a script may put it there, and this tool runs no scripts")
     note = f"\n[only the first {MAX_BYTES // 1_000_000} MB of this page were read; what comes after them is not known]" if cut else ""
     # Both spellings count as fetched: the one asked for and the one the redirects ended at.
     for u in {norm_url(url), norm_url(final)}:

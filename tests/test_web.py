@@ -94,6 +94,14 @@ def test_failed_fetch_is_not_recorded(ro: Context, site: str) -> None:
     assert not ro.fetched
 
 
+def test_a_page_that_only_a_script_fills_is_explained(ro: Context, site: str) -> None:
+    conftest.PAGES["/app"] = (200, "text/html", '<html><head><title>App</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>', {})
+    ro.options["allow_private_urls"] = True
+    with pytest.raises(ToolError, match="has no text; a script may put it there"):
+        FETCH_TOOL.run(ro, {"url": site + "/app"})
+    assert not ro.fetched
+
+
 def test_redirect_is_followed_and_both_urls_count(ro: Context, site: str) -> None:
     conftest.PAGES["/old"] = (302, "text/plain", "", {"Location": "/new"})
     conftest.PAGES["/new"] = (200, "text/plain", "moved here", {})
