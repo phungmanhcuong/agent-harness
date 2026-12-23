@@ -21,6 +21,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -75,6 +76,7 @@ class Checkpoints:
         self.index = Path(run_dir) / index_name
         self.exclude = Path(run_dir) / f"{index_name}.exclude"   # folders left out for this run (empty repositories)
         self.there = Path(run_dir) / f"{index_name}.there"   # what git ignored in the project when the run began
+        self.private = Path(run_dir) / f"{index_name}.private"   # the files that only their owner could read then
         self.git = outside_program("git", self.root) or ""
         self.ok = bool(self.git)
         self.reason = "" if self.ok else "git is not installed (one inside the project is not used)"
@@ -193,6 +195,8 @@ class Checkpoints:
         if self.start is None:   # if the run changes .gitignore, these files will look new, but they were there
             there = self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
             self.there.write_text(there + "".join(f"{r}/\0" for r in self.repositories(tree)), encoding="utf-8")
+            files = [p for p in self._git("ls-files", "-z").split("\0") if p]
+            self.private.write_text("\0".join(p for p in files if stat.S_ISREG(m := (self.root / p).lstat().st_mode) and not m & 0o077), encoding="utf-8")
         commit = self._git("commit-tree", tree, "-m", label, *(["-p", self.last] if self.last else [])).strip()
         # Written whole, then moved into place: a run cut in the middle never leaves a broken shared index.
         fd, part = tempfile.mkstemp(prefix=".last.", suffix=".index", dir=self.seed.parent)
@@ -399,8 +403,12 @@ def _undo(run_dir: Path, force: bool) -> str:
             if target.is_file() or target.is_symlink():
                 target.unlink()
         back = [c["path"] for c in done if c["status"] != "added"]
+        private = set(cp.private.read_text(encoding="utf-8").split("\0")).intersection(back) if cp.private.exists() else ()
         if back:   # one git call for all of them
             cp._git("checkout", start, "--pathspec-from-file=-", "--pathspec-file-nul", data="\0".join(back).encode(), index=index)
+        for p in private:   # git knows only the executable bit: a file that only its owner may read stays so
+            if (root / p).is_file() and not (root / p).is_symlink():   # never the file a link points to
+                (root / p).chmod((root / p).stat().st_mode & 0o700)
     finally:
         index.unlink(missing_ok=True)
     Transcript(run_dir / "transcript.jsonl").event("undone", files=[c["path"] for c in done], skipped=skipped + left + foreign, forced=force)

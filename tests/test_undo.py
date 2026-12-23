@@ -646,6 +646,15 @@ def test_undo_does_not_call_the_state_at_a_resume_the_state_before_the_run(ws: P
         undo(a.run_dir)
 
 
+@pytest.mark.parametrize("command", ["echo more >> local.ini", "rm local.ini", "echo x > n; chmod 644 n; mv n local.ini"])
+def test_undo_keeps_a_private_file_private(ws: Path, command: str) -> None:
+    (ws / "local.ini").write_text("mine\n")
+    (ws / "local.ini").chmod(0o600)
+    a = run_code(ws, [calls(call("shell", command=command)), "Done"])
+    undo(a.run_dir)
+    assert (ws / "local.ini").read_text() == "mine\n" and (ws / "local.ini").stat().st_mode & 0o777 == 0o600
+
+
 # -- one small event does not take undo away for the whole run ---------------------------------------------------------------
 
 
