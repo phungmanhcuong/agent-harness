@@ -229,3 +229,11 @@ def test_a_long_task_or_address_does_not_push_the_cards_away(live: WebPage) -> N
     body = _get(live, "/")[2].decode()
     assert "-webkit-line-clamp:3;overflow:hidden}" in body.split("#task{")[1].split("\n")[0]      # three lines of the task, the rest as its title
     assert "#task,#plan,#question-text{overflow-wrap:anywhere}" in body                          # a long word breaks: the page is never wider than the window
+
+
+def test_the_page_can_be_used_by_keyboard_and_with_a_screen_reader(live: WebPage) -> None:
+    body = _get(live, "/")[2].decode()
+    assert "button:disabled{opacity:.5;cursor:default}" in body                                  # a button that is off looks off
+    assert '<h2 id="approval-title" aria-live="assertive">' in body and '<p id="question-text" aria-live="assertive">' in body   # a new card is read out
+    assert all(f'aria-label="{name}"' in body for name in ("Reason for no", "Your answer", "Message to the agent", "Steps"))
+    assert '<div id="steps" tabindex="0"' in body                                                # the arrow keys can scroll it

@@ -309,20 +309,21 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16p
 .green{color:var(--green)}.red{color:var(--red)}.yellow{color:var(--yellow)}.dim{color:var(--dim)}.cyan{color:var(--blue)}.bold{font-weight:600}
 pre{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
 button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer;margin:4px 6px 0 0}
+button:disabled{opacity:.5;cursor:default}
 button.yes{border-color:var(--green);color:var(--green)}button.no{border-color:var(--red);color:var(--red)}
 input,textarea{font:inherit;width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 #approval,#question{border-color:var(--yellow)}.hidden{display:none}footer{color:var(--dim);font-size:12px;padding:0 16px 24px;text-align:center}
 </style></head><body>
 <header><h1>agent-harness</h1><span id="task">Connecting…</span><span id="status" class="pill">connecting</span></header>
 <main><section>
-<div id="approval" class="card hidden"><h2 id="approval-title"></h2><pre id="approval-shown"></pre>
-<input id="reason" placeholder="Reason for no (optional, goes to the agent)">
+<div id="approval" class="card hidden"><h2 id="approval-title" aria-live="assertive"></h2><pre id="approval-shown"></pre>
+<input id="reason" aria-label="Reason for no" placeholder="Reason for no (optional, goes to the agent)">
 <div><button id="yes" class="yes">Yes</button><button id="no" class="no">No</button><button id="always"></button></div></div>
-<div id="question" class="card hidden"><h2>The agent asks</h2><p id="question-text"></p><input id="answer" placeholder="Your answer"><button id="send-answer">Answer</button></div>
+<div id="question" class="card hidden"><h2>The agent asks</h2><p id="question-text" aria-live="assertive"></p><input id="answer" aria-label="Your answer" placeholder="Your answer"><button id="send-answer">Answer</button></div>
 <div id="result" class="card hidden"><h2 id="result-title"></h2><div id="result-text"></div></div>
-<div class="card"><h2>Steps</h2><div id="steps"></div></div></section>
+<div class="card"><h2>Steps</h2><div id="steps" tabindex="0" role="region" aria-label="Steps"></div></div></section>
 <aside><div class="card"><h2>Plan</h2><div id="plan" class="dim">No plan yet.</div></div>
-<div class="card"><h2>Talk to the agent</h2><textarea id="message" rows="3" placeholder="It reads this before its next step"></textarea>
+<div class="card"><h2>Talk to the agent</h2><textarea id="message" rows="3" aria-label="Message to the agent" placeholder="It reads this before its next step"></textarea>
 <button id="send">Send</button><button id="pause">Pause</button><button id="resume" class="hidden">Continue</button><button id="stop" class="no">Stop</button>
 <div id="sent" aria-live="polite"></div></div></aside></main>
 <footer>This page works only on this computer. Closing it does not stop the run.</footer>
