@@ -130,7 +130,7 @@ ends. It changes nothing and can be used on a finished run to see its history.
 | `write` | code, research | Creates a file, or replaces one that was read in this run | Only in the folders the mode may write |
 | `shell` | code | Runs a command in the sandbox | 120 s by default, 600 s at most; 30,000 characters of output |
 | `web_search` | research | Searches the web | 10 results |
-| `web_fetch` | research | Fetches a page as text; `find` returns only the parts around a phrase | 16,000 characters per call; 2 MB and 60 s per page; 5 redirects |
+| `web_fetch` | research | Fetches a page as text; `find` returns only the parts around a phrase | 16,000 characters, or 8 matches of `find`, per call (then `start`); 2 MB and 60 s per page; 5 redirects |
 | `plan` | all (main agent) | Keeps a short checklist (to do, doing, done) that the person sees update live | 20 items, 200 characters each |
 | `ask` | all, when a person is there | Asks the person one question and waits for the answer | 500 characters |
 | `check` | code, when `--check` is given | Runs the check command, the same one the harness runs at the end; a failed check here can teach a lesson | 600 s, as at the end |

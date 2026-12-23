@@ -26,7 +26,7 @@ from . import WEB, Context, Tool, ToolError, fenced, params
 
 MAX_BYTES = 2_000_000
 MAX_CHARS = 16_000         # under the size at which a tool result is moved to a file
-FIND_AROUND = 1_200        # characters shown on each side of a match of `find`
+FIND_AROUND = 900          # characters shown on each side of a match of `find`: eight matches fit into one answer
 FIND_MATCHES = 8
 TIMEOUT = 20               # seconds without any data
 TOTAL_TIMEOUT = 60.0       # seconds for one page, all redirects included
@@ -361,15 +361,15 @@ def _frame(url: str, title: str, text: str, start: int) -> str:
 SAME = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u2010": "-", "\u2011": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u00a0": " "})
 
 
-def _around(url: str, title: str, text: str, find: str) -> str:
-    """The parts of the page around each place where `find` occurs, so a long page needs one call."""
+def _around(url: str, title: str, text: str, find: str, start: int) -> str:
+    """The parts of the page around each place where `find` occurs, from `start` on, so a long page needs one call."""
     needle = find.strip()
     if not needle:
         raise ToolError("find is empty")
     # Between two words of the phrase there can be any space, a line break, or the mark of a link that ends there.
     phrase = r"(?: <https?://[^<>\s]*>)?\s+".join(re.escape(word) for word in needle.translate(SAME).split())
     # Positions come from a search in the text itself: a lower-cased copy can differ in length.
-    hits = [m.span() for m in re.finditer(phrase, text.translate(SAME), re.IGNORECASE)]
+    hits = [m.span() for m in re.compile(phrase, re.IGNORECASE).finditer(text.translate(SAME), start)]
     spans: list[list[int]] = []
     for at, end in hits[:FIND_MATCHES]:
         a, b = max(0, at - FIND_AROUND), min(len(text), end + FIND_AROUND)
@@ -378,9 +378,9 @@ def _around(url: str, title: str, text: str, find: str) -> str:
         else:
             spans.append([a, b])
     if not spans:
-        raise ToolError(f"'{_short(find, 80)}' does not occur in the text of {_short(url)} ({len(text)} characters). Try another word, or read the page with start.")
+        raise ToolError(f"'{_short(find, 80)}' does not occur in the text of {_short(url)} ({len(text)} characters{f', searched from {start}' if start else ''}). Try another word, or read the page with start.")
     parts = [f"[characters {a}-{b}]\n{text[a:b]}" for a, b in spans]
-    more = f"\n[more matches not shown; the page has {len(hits)}]" if len(hits) > FIND_MATCHES else ""
+    more = f"\n[{len(hits) - FIND_MATCHES} more matches not shown; call again with start={hits[FIND_MATCHES][0]} for them]" if len(hits) > FIND_MATCHES else ""
     return fence(url, title, f"Parts of the page around '{find}' (the page has {len(text)} characters):\n", "\n[...]\n".join(parts)[:MAX_CHARS], more)
 
 
@@ -393,7 +393,8 @@ def _fetch(ctx: Context, a: dict[str, Any]) -> str:
         title, text = "", body
     else:
         raise ToolError(f"{_short(final)} is {_short(kind, 60)}, not text; it cannot be read by this tool")
-    out = _around(final, title, text, a["find"]) if "find" in a else _frame(final, title, text, max(0, int(a.get("start", 0))))
+    start = max(0, int(a.get("start", 0)))
+    out = _around(final, title, text, a["find"], start) if "find" in a else _frame(final, title, text, start)
     # Both spellings count as fetched: the one asked for and the one the redirects ended at.
     for u in {norm_url(a["url"]), norm_url(final)}:
         ctx.fetched.add(u)
@@ -461,7 +462,7 @@ FETCH_TOOL = Tool(
     "web_fetch", WEB,
     f"Fetch a web page and return its text ({MAX_CHARS} characters per call; use start for more). For a long page give find: "
     "the parts of the page around that word or phrase come back, with their positions. Only fetched pages may be cited, and a quote must be copied from this text.",
-    params(("url",), url=("string", "http or https URL"), start=("integer", "First character of the page text to return"),
+    params(("url",), url=("string", "http or https URL"), start=("integer", "First character of the page text to return, or to search from with find"),
            find=("string", "A word or phrase; only the parts of the page around it are returned")),
     _fetch,
 )

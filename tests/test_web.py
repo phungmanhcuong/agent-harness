@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.server
+import re
 import shutil
 import ssl
 import subprocess
@@ -153,6 +154,17 @@ def test_find_sees_a_phrase_as_a_reader_sees_it(ro: Context, site: str, html: st
     conftest.PAGES["/a"] = (200, "text/html; charset=utf-8", html, {})
     ro.options["allow_private_urls"] = True
     assert FETCH_TOOL.run(ro, {"url": site + "/a", "find": phrase}).startswith(f"Parts of the page around '{phrase}'")
+
+
+def test_find_shows_eight_matches_and_leads_to_the_rest(ro: Context, site: str) -> None:
+    conftest.PAGES["/a"] = (200, "text/plain", "".join("x" * 3000 + f" needle number-{i} here " for i in range(10)), {})
+    ro.options["allow_private_urls"] = True
+    out = FETCH_TOOL.run(ro, {"url": site + "/a", "find": "needle"})
+    assert [i for i in range(10) if f"number-{i} here" in out] == list(range(8))
+    more = re.search(r"\[2 more matches not shown; call again with start=(\d+) for them\]", out)
+    assert more is not None
+    out = FETCH_TOOL.run(ro, {"url": site + "/a", "find": "needle", "start": int(more.group(1))})
+    assert [i for i in range(10) if f"number-{i} here" in out] == [8, 9] and "not shown" not in out
 
 
 def test_search_lists_results(ro: Context, site: str) -> None:
