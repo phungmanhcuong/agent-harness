@@ -119,7 +119,7 @@ class TerminalInput:
             else:
                 if text:
                     self.post({"type": "message", "text": text})
-                self.show("   That was sent as a message. The question is still open:\n" + choices(kind))
+                self.show(("   That was sent as a message. " if text else "   ") + "The question is still open:\n" + choices(kind))
             return
         if self.paused():
             if text == "/stop":

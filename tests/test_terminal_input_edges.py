@@ -201,3 +201,10 @@ def test_a_typed_message_or_stop_is_confirmed_at_once() -> None:
     box.handle("use pytest")
     box.handle("/stop")
     assert [s.strip() for s in said] == ["Sent. The agent reads it before its next step.", "Stopping after the step in progress."]
+
+
+def test_only_enter_is_not_called_a_message() -> None:
+    posted: list[dict[str, Any]] = []
+    said: list[str] = []
+    TerminalInput(posted.append, lambda: {"id": "t1-0", "kind": "edit"}, lambda: False, said.append).handle("\n")
+    assert posted == [] and said[0].startswith("   The question is still open:")
