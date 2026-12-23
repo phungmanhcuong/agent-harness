@@ -251,21 +251,23 @@ class _Handler(BaseHTTPRequestHandler):
         entry = self._entry(self.path, body)
         if entry is None:
             return self._send(404 if self.path not in ("/message", "/answer") else 400, b"no such action")
+        if len(entry.get("answer", "")) > 2000 or len(entry.get("reason", "")) > 500:   # the run would cut them there
+            return self._send(413, b"too long")
         self.web.inbox.post(entry)
         return self._send(204)
 
     def _entry(self, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
         if path == "/message":
             text = body.get("text")
-            return {"type": "message", "text": text.strip()[:4000]} if isinstance(text, str) and text.strip() else None
+            return {"type": "message", "text": text.strip()} if isinstance(text, str) and text.strip() else None
         if path == "/answer":
             qid, answer, reason = body.get("id"), body.get("answer"), body.get("reason", "")
             if not (isinstance(qid, str) and isinstance(answer, str) and isinstance(reason, str)):
                 return None
             if qid.startswith("q") and answer.strip():          # an answer to the agent's question: any text
-                return {"type": "answer", "id": qid, "answer": answer.strip()[:2000]}
+                return {"type": "answer", "id": qid, "answer": answer.strip()}
             if answer in ANSWERS:                                 # an answer to an approval question
-                return {"type": "answer", "id": qid, "answer": answer, "reason": reason.strip()[:500]}
+                return {"type": "answer", "id": qid, "answer": answer, "reason": reason.strip()}
             return None
         if path in ("/stop", "/pause", "/resume"):
             return {"type": path[1:]}
@@ -342,6 +344,7 @@ async function post(path, body) {
   try {
     const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Harness-Key": key}, body: JSON.stringify(body || {})});
     if (r.ok) return true;
+    if (r.status === 413) { sent("Not sent: this text is too long."); return false; }
     line("Could not send (" + r.status + "). Try again.", "red");
   } catch (e) { line("Could not send: the harness is not reachable. Try again.", "red"); }
   return false;

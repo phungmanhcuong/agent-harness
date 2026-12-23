@@ -126,6 +126,17 @@ def test_bad_bodies_and_methods(page: tuple[WebPage, Agent]) -> None:
     assert status == 405 and "access-control-allow-origin" not in headers
 
 
+def test_a_long_text_arrives_whole_or_is_refused_never_cut(page: tuple[WebPage, Agent]) -> None:
+    web, agent = page
+    message = "Change the parser. " * 300 + "Never touch the database."
+    assert request(web, "POST", "/message", {"text": message}, good(web))[0] == 204
+    assert request(web, "POST", "/answer", {"id": "q1", "answer": "x" * 2001}, good(web))[0] == 413
+    assert request(web, "POST", "/answer", {"id": "t2-0", "answer": "no", "reason": "x" * 501}, good(web))[0] == 413
+    assert [e["text"] for e in Inbox(agent.run_dir / "inbox.jsonl").read_new()] == [message]
+    assert "maxlength" not in request(web, "GET", "/")[2].decode()   # there a browser cuts a pasted text without a word
+    assert 'if (r.status === 413) { sent("Not sent: this text is too long.")' in request(web, "GET", "/")[2].decode()
+
+
 def test_it_stops_and_the_port_closes(ws: Path) -> None:
     agent = Agent(FakeModel([ANSWER]), ws, Config())
     agent.run("q")
