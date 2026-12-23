@@ -54,6 +54,10 @@ def test_a_formula_comes_once_as_tex(formula: str, text: str) -> None:
     assert page_text(f"<p>Take {formula} of them.</p>")[1] == f"Take {text} of them."
 
 
+def test_the_last_words_of_a_page_are_not_lost() -> None:
+    assert page_text("<p>First.</p><p>Our partner is AT&T")[1] == "First.\n\nOur partner is AT&T"
+
+
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://e.org/x", "http://user:pw@e.org/", "http:///nohost", "gopher://x"])
 def test_only_plain_http_urls(url: str) -> None:
     with pytest.raises(ToolError):

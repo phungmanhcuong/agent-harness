@@ -241,6 +241,7 @@ def page_text(body: str) -> tuple[str, str]:
     """(title, readable text) of an HTML page."""
     p = _Text()
     p.feed(body)
+    p.close()   # or the last words can stay behind in the parser
     text = re.sub(r"[ \t\r\f\v]+", " ", "".join(p.out))
     text = re.sub(r" ?\n ?", "\n", text)
     return p.title.strip(), re.sub(r"\n{3,}", "\n\n", text).strip()
