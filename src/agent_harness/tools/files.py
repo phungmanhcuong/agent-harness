@@ -33,6 +33,15 @@ def _text(full: Path, shown: str) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _lines(text: str) -> list[str]:
+    """The lines as an editor and the end check count them. str.splitlines() also ends a line at a form feed, U+2028 and
+    others, so every number after such a character would be wrong."""
+    lines = text.split("\n")
+    if not lines[-1]:
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
+
+
 def _replace(full: Path, data: bytes) -> None:
     """Write the new content beside the file and move it into place. The file is never seen half
     written, and another name for the same content (a hard link, possibly outside the workspace)
@@ -63,7 +72,7 @@ def _stamp(full: Path) -> tuple[int, int]:
 def _read(ctx: Context, a: dict[str, Any]) -> str:
     full = ctx.workspace.readable(a["path"])
     shown = ctx.workspace.show(full)
-    lines = _text(full, shown).splitlines()
+    lines = _lines(_text(full, shown))
     offset = max(1, int(a.get("offset", 1)))
     limit = min(MAX_LINES, max(1, int(a.get("limit", MAX_LINES))))
     part = lines[offset - 1 : offset - 1 + limit]
@@ -146,7 +155,7 @@ def _search(ctx: Context, a: dict[str, Any]) -> str:
             continue
         if b"\x00" in data[:8192]:
             continue
-        for n, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+        for n, line in enumerate(_lines(data.decode("utf-8", errors="replace")), 1):
             if rx.search(line):
                 hits.append(f"{ctx.workspace.show(f)}:{n}: {line.strip()[:300]}")
                 if len(hits) > MAX_MATCHES:
@@ -217,7 +226,7 @@ def _write(ctx: Context, a: dict[str, Any]) -> str:
     _replace(full, a["content"].encode("utf-8"))
     ctx.seen[str(full)] = _stamp(full)
     ctx.changed.add(shown)
-    return f"{'replaced' if existed else 'created'} {shown} ({len(a['content'].splitlines())} lines)"
+    return f"{'replaced' if existed else 'created'} {shown} ({len(_lines(a['content']))} lines)"
 
 
 READ_TOOL = Tool(
